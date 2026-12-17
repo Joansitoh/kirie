@@ -26,10 +26,7 @@ fn is_email(s: &str) -> bool {
         return false;
     }
     let label_ok = |l: &&str| {
-        !l.is_empty()
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && l.chars().all(|c| c.is_alphanumeric() || c == '-')
+        !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_alphanumeric() || c == '-')
     };
     if !labels.iter().all(label_ok) {
         return false;

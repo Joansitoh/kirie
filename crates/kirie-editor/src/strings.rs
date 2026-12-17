@@ -76,7 +76,8 @@ static EN: EdStrings = EdStrings {
     remove_redactions: "Remove all redactions",
     ocr_running: "Recognizing text…",
     ocr_no_text: "No text was found in the image",
-    ocr_no_language: "No text recognition language is installed. Add one in Settings › Time & language › Language & region.",
+    ocr_no_language:
+        "No text recognition language is installed. Add one in Settings › Time & language › Language & region.",
     ocr_failed: "Text recognition failed",
     text_copied: "Text copied",
     redact_none: "No email addresses or phone numbers found",

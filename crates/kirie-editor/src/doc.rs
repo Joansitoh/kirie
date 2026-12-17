@@ -643,7 +643,8 @@ impl Document {
 
     /// Removes every redaction box as one undoable edit.
     pub fn remove_redactions(&mut self) -> bool {
-        let idx: Vec<usize> = self.items.iter().enumerate().filter(|(_, it)| it.is_redaction()).map(|(i, _)| i).collect();
+        let idx: Vec<usize> =
+            self.items.iter().enumerate().filter(|(_, it)| it.is_redaction()).map(|(i, _)| i).collect();
         if idx.is_empty() {
             return false;
         }
