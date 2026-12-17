@@ -67,11 +67,22 @@ pub struct Options {
 
 pub enum Outcome {
     /// `mode` is the snipping mode to remember (never changed by recording).
-    Cancelled { mode: SnipMode },
-    Captured { image: Image, mode: SnipMode, rect: Rect },
-    Delay { secs: u32, mode: SnipMode },
+    Cancelled {
+        mode: SnipMode,
+    },
+    Captured {
+        image: Image,
+        mode: SnipMode,
+        rect: Rect,
+    },
+    Delay {
+        secs: u32,
+        mode: SnipMode,
+    },
     /// A region to record (screen coordinates).
-    Record { rect: Rect },
+    Record {
+        rect: Rect,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,7 +357,8 @@ impl Overlay {
         let pill_x = mon.x + (mon.w - pill_w) / 2;
         let pill_y = mon.y + dp(12.0, d);
         self.tb_rect = Rect::new(pill_x - margin, pill_y - margin, pill_w + margin * 2, pill_h + margin * 2);
-        self.buttons = rel.into_iter().map(|(b, rx)| (b, Rect::new(pill_x + pad + rx, pill_y + pad, btn, btn))).collect();
+        self.buttons =
+            rel.into_iter().map(|(b, rx)| (b, Rect::new(pill_x + pad + rx, pill_y + pad, btn, btn))).collect();
     }
 
     /// Flips the snip / recording switch.

@@ -61,6 +61,13 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
 /// `Videos\Screen Recordings` (`Videos\Grabaciones de pantalla` in Spanish), created on
 /// demand.
 pub fn recordings_dir() -> PathBuf {
+    let dir = recordings_path();
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Same folder as [`recordings_dir`], without creating it (for display).
+pub fn recordings_path() -> PathBuf {
     let videos = unsafe {
         let mut p: PWSTR = null_mut();
         let hr = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_CREATE as _, null_mut(), &mut p);
@@ -70,9 +77,7 @@ pub fn recordings_dir() -> PathBuf {
         }
         out
     };
-    let dir = videos.unwrap_or_else(std::env::temp_dir).join(strings::s().folder);
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    videos.unwrap_or_else(std::env::temp_dir).join(strings::s().folder)
 }
 
 /// Where recordings wait when auto-save is off.

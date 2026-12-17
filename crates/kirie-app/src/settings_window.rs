@@ -76,12 +76,32 @@ enum Ctl {
 enum Kind {
     Title(&'static str),
     Section(&'static str),
-    Card { title: &'static str, desc: &'static str, ctl: Ctl, ctl_rect: Rect, top: bool, bottom: bool },
-    Swatches { label: &'static str, rects: Vec<Rect>, bottom: bool },
-    Width { label: &'static str, track: Rect },
+    Card {
+        title: &'static str,
+        desc: &'static str,
+        ctl: Ctl,
+        ctl_rect: Rect,
+        top: bool,
+        bottom: bool,
+    },
+    Swatches {
+        label: &'static str,
+        rects: Vec<Rect>,
+        bottom: bool,
+    },
+    Width {
+        label: &'static str,
+        track: Rect,
+    },
     /// Where recordings are saved, with an "Open folder" button.
-    Folder { label: &'static str, path: String, button: Rect },
-    About { link: Rect },
+    Folder {
+        label: &'static str,
+        path: String,
+        button: Rect,
+    },
+    About {
+        link: Rect,
+    },
 }
 
 struct Elem {
@@ -368,7 +388,7 @@ impl SettingsWindow {
             let bw = bw + dp(24.0, d);
             let button = Rect::new(r.right() - dp(16.0, d) - bw, r.y + (h - dp(32.0, d)) / 2, bw, dp(32.0, d));
             self.hits.push((button, Ctl::OpenFolder));
-            let path = kirie_record::recordings_dir().display().to_string();
+            let path = kirie_record::recordings_path().display().to_string();
             self.elems.push(Elem { rect: r, kind: Kind::Folder { label: rs.saved_in, path, button } });
             y += h + dp(4.0, d);
         }

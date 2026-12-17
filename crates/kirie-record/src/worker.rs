@@ -17,8 +17,7 @@ use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_LI
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SelectObject,
-    SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ,
-    SRCCOPY,
+    SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows_sys::Win32::System::Threading::{
@@ -193,9 +192,8 @@ struct Pacer {
 
 impl Pacer {
     fn new() -> Self {
-        let timer = unsafe {
-            CreateWaitableTimerExW(null(), null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
-        };
+        let timer =
+            unsafe { CreateWaitableTimerExW(null(), null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) };
         Pacer { timer }
     }
 

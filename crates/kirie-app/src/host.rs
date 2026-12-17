@@ -455,13 +455,8 @@ fn run_snip(source: Source, mode: Option<SnipMode>, record: bool) {
         hide_for_capture(h);
     }
     let s = settings::current();
-    let opts = Options {
-        mode: mode.unwrap_or(s.mode),
-        delay: s.delay,
-        palette: current_palette(),
-        show_delay: true,
-        record,
-    };
+    let opts =
+        Options { mode: mode.unwrap_or(s.mode), delay: s.delay, palette: current_palette(), show_delay: true, record };
     let outcome = kirie_overlay::select(&opts);
     SNIPPING.with(|s| s.set(false));
     match outcome {

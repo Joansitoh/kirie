@@ -298,8 +298,7 @@ fn begin_recording() {
     let stem = kirie_core::paths::timestamp_name(s().file_prefix);
     let path = kirie_core::paths::unique_path(&dir, &stem, "mp4");
     shared.set(CMD_RUN);
-    let job =
-        Job { region, out_w: out.0, out_h: out.1, path, shared, notify: bar as isize, msg: WM_RECORD_DONE };
+    let job = Job { region, out_w: out.0, out_h: out.1, path, shared, notify: bar as isize, msg: WM_RECORD_DONE };
     let handle = std::thread::Builder::new().name("kirie-record".into()).spawn(move || worker::run(job));
     match handle {
         Ok(h) => {
