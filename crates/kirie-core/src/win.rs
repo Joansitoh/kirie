@@ -334,12 +334,21 @@ pub fn set_corners(hwnd: HWND, pref: u32) {
 }
 
 /// Enables a system backdrop (Mica / Acrylic) and extends it over the whole client area.
-pub fn set_backdrop(hwnd: HWND, kind: u32) {
+/// Returns `false` (and leaves the frame alone) where the system has no backdrops (Windows 10).
+pub fn set_backdrop(hwnd: HWND, kind: u32) -> bool {
     unsafe {
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as _,
+            &kind as *const u32 as *const c_void,
+            size_of::<u32>() as u32,
+        );
+        if hr < 0 {
+            return false;
+        }
         let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-        DwmExtendFrameIntoClientArea(hwnd, &m);
+        DwmExtendFrameIntoClientArea(hwnd, &m) >= 0
     }
-    dwm_set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, kind);
 }
 
 // --- Back buffer -----------------------------------------------------------------------------

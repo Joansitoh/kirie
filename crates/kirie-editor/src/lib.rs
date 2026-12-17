@@ -1,10 +1,19 @@
-//! Kirie's editor window (placeholder API; the full editor lands in a follow-up commit).
+//! Kirie's editor window: annotate, crop, zoom, save, copy, share and print snips.
 
+mod actions;
+mod doc;
+mod flyout;
+mod guides;
+mod share;
+mod window;
+
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
 use kirie_core::Image;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, HICON};
 
 /// Hooks the editor uses to talk back to the application.
 #[derive(Clone, Copy)]
@@ -13,20 +22,96 @@ pub struct Callbacks {
     pub open_settings: fn(HWND),
 }
 
-pub fn set_callbacks(_cb: Callbacks) {}
+fn noop(_: HWND) {}
 
-/// Opens a new editor window (empty when `image` is `None`).
-pub fn open(_image: Option<Image>, _path: Option<PathBuf>) -> HWND {
-    null_mut()
+thread_local! {
+    static CALLBACKS: Cell<Callbacks> = const { Cell::new(Callbacks { new_snip: noop, open_settings: noop }) };
+    static EDITORS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    static LAST: Cell<HWND> = const { Cell::new(null_mut()) };
+    static PENDING: RefCell<Vec<(HWND, Image, Option<PathBuf>)>> = const { RefCell::new(Vec::new()) };
+    static ICON: Cell<HICON> = const { Cell::new(null_mut()) };
 }
 
-/// Replaces the content of an existing editor window.
-pub fn show_image(_hwnd: HWND, _image: Image, _path: Option<PathBuf>) {}
+pub fn set_callbacks(cb: Callbacks) {
+    CALLBACKS.with(|c| c.set(cb));
+}
+
+pub(crate) fn callbacks() -> Callbacks {
+    CALLBACKS.with(|c| c.get())
+}
+
+pub(crate) fn app_icon() -> HICON {
+    ICON.with(|i| {
+        if i.get().is_null() {
+            i.set(kirie_core::ui::hicon_from_image(&kirie_core::icons::app_logo(32)));
+        }
+        i.get()
+    })
+}
+
+pub(crate) fn register(hwnd: HWND) {
+    EDITORS.with(|e| e.borrow_mut().push(hwnd));
+    LAST.with(|l| l.set(hwnd));
+}
+
+pub(crate) fn unregister(hwnd: HWND) {
+    EDITORS.with(|e| e.borrow_mut().retain(|h| *h != hwnd));
+    PENDING.with(|p| p.borrow_mut().retain(|(h, _, _)| *h != hwnd));
+    LAST.with(|l| {
+        if l.get() == hwnd {
+            l.set(EDITORS.with(|e| e.borrow().last().copied()).unwrap_or(null_mut()));
+        }
+    });
+}
+
+pub(crate) fn set_last(hwnd: HWND) {
+    LAST.with(|l| l.set(hwnd));
+}
+
+pub(crate) fn take_pending(hwnd: HWND) -> Option<(Image, Option<PathBuf>)> {
+    PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        let i = p.iter().rposition(|(h, _, _)| *h == hwnd)?;
+        // Only the newest image matters; drop older ones queued for the same window.
+        let (_, img, path) = p.remove(i);
+        p.retain(|(h, _, _)| *h != hwnd);
+        Some((img, path))
+    })
+}
+
+/// Opens a new editor window (empty when `image` is `None`).
+pub fn open(image: Option<Image>, path: Option<PathBuf>) -> HWND {
+    window::create(image, path)
+}
+
+/// Replaces the content of an existing editor window. Safe to call from anywhere: the image is
+/// queued and loaded by the window's own message handler.
+pub fn show_image(hwnd: HWND, image: Image, path: Option<PathBuf>) {
+    if unsafe { IsWindow(hwnd) } == 0 {
+        open(Some(image), path);
+        return;
+    }
+    PENDING.with(|p| p.borrow_mut().push((hwnd, image, path)));
+    unsafe {
+        PostMessageW(hwnd, window::WM_APP_LOAD, 0, 0);
+    }
+}
 
 /// The most recently active editor window, if any.
 pub fn last_window() -> Option<HWND> {
-    None
+    let h = LAST.with(|l| l.get());
+    if !h.is_null() && unsafe { IsWindow(h) } != 0 {
+        Some(h)
+    } else {
+        None
+    }
 }
 
 /// Re-applies theme and language to every open editor.
-pub fn refresh_all() {}
+pub fn refresh_all() {
+    for h in EDITORS.with(|e| e.borrow().clone()) {
+        unsafe {
+            PostMessageW(h, window::WM_APP_REFRESH, 0, 0);
+        }
+    }
+}
