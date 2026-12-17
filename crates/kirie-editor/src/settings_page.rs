@@ -1,0 +1,1062 @@
+#![allow(dead_code)] // Wired into the editor window by the coordinator.
+//! The settings page shown inside the editor window, laid out like the Windows 11 Snipping Tool
+//! settings: a back button and title, then sections of cards with toggles, expanders (folders,
+//! outline colour and thickness, theme and language radio lists) and an "About" block with links.
+//!
+//! The page paints into a rectangle of the window's client area and keeps the layout of its last
+//! paint for hit-testing. Every change goes through [`settings::update`], so the application's
+//! change hook applies it (hotkeys, autostart, theme and language refresh).
+
+use std::ptr::null;
+
+use kirie_core::i18n::{lang, t, Lang, LangSetting};
+use kirie_core::settings::{self, Settings};
+use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
+use kirie_core::theme::{Palette, ThemeMode};
+use kirie_core::ui::{back_arrow, button_bg, chevron, hyperlink, radio, slider, slider_value, standard_button, toggle};
+use kirie_core::win::{dp, dpf, wide};
+use kirie_core::{paths, Canvas, Color, Rect, VERSION};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_UP,
+};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+const REPO_URL: &str = "https://github.com/Joansitoh/kirie";
+const LICENSE_URL: &str = "https://github.com/Joansitoh/kirie/blob/main/LICENSE";
+
+const OUTLINE_COLORS: [Color; 8] = [
+    Color::hex(0xE81123),
+    Color::hex(0xFF8C00),
+    Color::hex(0xFFB900),
+    Color::hex(0x107C10),
+    Color::hex(0x0078D4),
+    Color::hex(0x8764B8),
+    Color::hex(0x7A7574),
+    Color::hex(0x000000),
+];
+
+/// Outline thickness range offered by the slider (pixels).
+const WIDTH_MIN: u32 = 1;
+const WIDTH_MAX: u32 = 10;
+const PX_LABELS: [&str; 10] = ["1 px", "2 px", "3 px", "4 px", "5 px", "6 px", "7 px", "8 px", "9 px", "10 px"];
+
+const THEMES: [ThemeMode; 3] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System];
+const LANGS: [LangSetting; 3] = [LangSetting::Es, LangSetting::En, LangSetting::System];
+
+// Metrics in 96-dpi units, measured on the real settings page.
+const MARGIN: f32 = 57.0;
+const MAX_CONTENT_W: f32 = 1000.0;
+const MIN_CONTENT_W: f32 = 320.0;
+const TITLE_Y: f32 = 25.0;
+const TITLE_H: f32 = 28.0;
+const TITLE_SIZE: f32 = 20.0;
+const BACK_W: f32 = 48.0;
+/// Distance from the back button's left edge to the title.
+const BACK_DX: f32 = 56.0;
+const FIRST_SECTION_Y: f32 = 77.0;
+const SECTION_H: f32 = 20.0;
+const SECTION_TO_CARD: f32 = 29.0;
+const SECTION_GAP: f32 = 25.0;
+const CARD_H: f32 = 62.0;
+const EXPANDER_H: f32 = 64.0;
+const CARD_GAP: f32 = 6.0;
+const CHILD_GAP: f32 = 1.0;
+const CHILD_H: f32 = 64.0;
+const RADIO_PAD: f32 = 12.0;
+const RADIO_ROW: f32 = 32.0;
+const TEXT_X: f32 = 17.0;
+const CHILD_TEXT_X: f32 = 33.0;
+/// Toggle switch left edge, from the card's right edge.
+const TOGGLE_DX: f32 = 185.0;
+const TOGGLE_HIT_W: f32 = 128.0;
+const TOGGLE_HIT_H: f32 = 40.0;
+const CHEVRON_DX: f32 = 25.0;
+/// "Open folder" button left edge, from the card's right edge.
+const BUTTON_DX: f32 = 178.0;
+const BUTTON_W: f32 = 105.0;
+const BUTTON_H: f32 = 32.0;
+/// Right edge of child-row controls, from the card's right edge.
+const CHILD_RIGHT: f32 = 73.0;
+const SWATCH: f32 = 28.0;
+const SWATCH_GAP: f32 = 8.0;
+const SLIDER_W: f32 = 200.0;
+const SLIDER_H: f32 = 24.0;
+const SLIDER_LABEL_W: f32 = 48.0;
+const ABOUT_X: f32 = 32.0;
+const LINK_X: f32 = 44.0;
+const BOTTOM_PAD: f32 = 32.0;
+const WHEEL_STEP: f32 = 48.0;
+
+/// What the window should do after an input event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageEvent {
+    None,
+    Redraw,
+    /// Leave the settings page.
+    Back,
+}
+
+/// A boolean setting shown as a toggle switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    AutoCopy,
+    AutoSave,
+    AskSave,
+    Multi,
+    Outline,
+    Toast,
+    RecAutoSave,
+    HkWin,
+    HkPrt,
+    HkRec,
+    Startup,
+}
+
+impl Key {
+    fn slot(self, s: &mut Settings) -> &mut bool {
+        match self {
+            Key::AutoCopy => &mut s.auto_copy,
+            Key::AutoSave => &mut s.auto_save,
+            Key::AskSave => &mut s.ask_save,
+            Key::Multi => &mut s.multiple_windows,
+            Key::Outline => &mut s.outline,
+            Key::Toast => &mut s.show_toast,
+            Key::RecAutoSave => &mut s.record_auto_save,
+            Key::HkWin => &mut s.hotkey_win_shift_s,
+            Key::HkPrt => &mut s.hotkey_print_screen,
+            Key::HkRec => &mut s.hotkey_record,
+            Key::Startup => &mut s.start_with_windows,
+        }
+    }
+
+    fn get(self, s: &Settings) -> bool {
+        let mut s = s.clone();
+        *self.slot(&mut s)
+    }
+}
+
+/// Expandable cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exp {
+    Shots,
+    Outline,
+    Recs,
+    Theme,
+    Lang,
+}
+
+const EXP_COUNT: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Folder {
+    Shots,
+    Recs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    Repo,
+    License,
+}
+
+impl Link {
+    fn url(self) -> &'static str {
+        match self {
+            Link::Repo => REPO_URL,
+            Link::License => LICENSE_URL,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Link::Repo => t().about_repo,
+            Link::License => t().about_license,
+        }
+    }
+}
+
+/// Interactive targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Back,
+    Toggle(Key),
+    Expander(Exp),
+    OpenFolder(Folder),
+    Swatch(usize),
+    Width,
+    Theme(ThemeMode),
+    Lang(LangSetting),
+    Link(Link),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// Back button and page title (the rectangle is the title's).
+    Header,
+    Section(&'static str),
+    Card { title: &'static str, desc: &'static str, key: Option<Key>, exp: Option<Exp> },
+    /// Expander child: where files are saved, with an "Open folder" button.
+    Folder(Folder),
+    /// Expander child: outline colours.
+    Swatches,
+    /// Expander child: outline thickness slider.
+    Width,
+    /// Expander child: theme or language choices.
+    Radios(Exp),
+    AboutTitle,
+    Version,
+    Copyright,
+    Link(Link),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Item {
+    /// Page coordinates: relative to the page's top-left corner, before scrolling.
+    rect: Rect,
+    kind: Kind,
+}
+
+fn theme_label(m: ThemeMode) -> &'static str {
+    let s = t();
+    match m {
+        ThemeMode::System => s.theme_system,
+        ThemeMode::Light => s.theme_light,
+        ThemeMode::Dark => s.theme_dark,
+    }
+}
+
+fn lang_label(l: LangSetting) -> &'static str {
+    match l {
+        LangSetting::System => t().lang_system,
+        LangSetting::Es => "Español",
+        LangSetting::En => "English",
+    }
+}
+
+fn radio_labels(e: Exp) -> [&'static str; 3] {
+    if e == Exp::Lang {
+        LANGS.map(lang_label)
+    } else {
+        THEMES.map(theme_label)
+    }
+}
+
+fn radio_hits(e: Exp) -> [Hit; 3] {
+    if e == Exp::Lang {
+        LANGS.map(Hit::Lang)
+    } else {
+        THEMES.map(Hit::Theme)
+    }
+}
+
+// --- Geometry shared by layout, painting and hit-testing ------------------------------------
+
+fn back_rect(title: Rect, dpi: u32) -> Rect {
+    Rect::new((title.x - dp(BACK_DX, dpi)).max(0), title.y, dp(BACK_W, dpi), title.h)
+}
+
+/// The toggle switch of a card.
+fn toggle_rect(card: Rect, dpi: u32) -> Rect {
+    let h = dp(20.0, dpi);
+    Rect::new(card.right() - dp(TOGGLE_DX, dpi), card.y + (card.h - h) / 2, dp(40.0, dpi), h)
+}
+
+/// Clickable area of a toggle: the switch and its On/Off label.
+fn toggle_hit(card: Rect, dpi: u32) -> Rect {
+    let h = dp(TOGGLE_HIT_H, dpi);
+    Rect::new(card.right() - dp(TOGGLE_DX, dpi), card.y + (card.h - h) / 2, dp(TOGGLE_HIT_W, dpi), h)
+}
+
+fn folder_button(row: Rect, dpi: u32) -> Rect {
+    let h = dp(BUTTON_H, dpi);
+    Rect::new(row.right() - dp(BUTTON_DX, dpi), row.y + (row.h - h) / 2, dp(BUTTON_W, dpi), h)
+}
+
+fn swatch_rect(row: Rect, i: usize, dpi: u32) -> Rect {
+    let (sz, gap) = (dp(SWATCH, dpi), dp(SWATCH_GAP, dpi));
+    let n = OUTLINE_COLORS.len() as i32;
+    let x0 = row.right() - dp(CHILD_RIGHT, dpi) - n * sz - (n - 1) * gap;
+    Rect::new(x0 + i as i32 * (sz + gap), row.y + (row.h - sz) / 2, sz, sz)
+}
+
+fn width_track(row: Rect, dpi: u32) -> Rect {
+    let (w, h) = (dp(SLIDER_W, dpi), dp(SLIDER_H, dpi));
+    let right = row.right() - dp(CHILD_RIGHT, dpi) - dp(SLIDER_LABEL_W, dpi);
+    Rect::new(right - w, row.y + (row.h - h) / 2, w, h)
+}
+
+/// Row `i` of a radio list (radio circle at its left edge, label after it).
+fn radio_row(child: Rect, i: usize, dpi: u32) -> Rect {
+    let row = dp(RADIO_ROW, dpi);
+    let x = child.x + dp(CHILD_TEXT_X, dpi);
+    Rect::new(x, child.y + dp(RADIO_PAD, dpi) + i as i32 * row, child.right() - x, row)
+}
+
+fn clamp_scroll(scroll: i32, content_h: i32, view_h: i32) -> i32 {
+    scroll.clamp(0, (content_h - view_h).max(0))
+}
+
+fn card_fill(pal: &Palette, hover: bool) -> Color {
+    let base = if pal.dark { Color::hex(0x2B2B2B) } else { Color::hex(0xFBFBFB) };
+    if hover {
+        base.mix(if pal.dark { Color::WHITE } else { Color::BLACK }, 0.03)
+    } else {
+        base
+    }
+}
+
+fn card_border(pal: &Palette) -> Color {
+    if pal.dark {
+        Color::hex(0x1D1D1D)
+    } else {
+        Color::hex(0xE5E5E5)
+    }
+}
+
+/// Card background. `top`/`bottom` say whether those corners are rounded (an open expander and
+/// its children share square edges).
+fn draw_card(c: &mut Canvas, r: Rect, (top, bottom): (bool, bool), fill: Color, border: Color, dpi: u32) {
+    let rad = dpf(4.0, dpi);
+    let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+    // Square off an edge by extending the shape past it under a clip.
+    let (ey, eh) = match (top, bottom) {
+        (true, true) => (y, h),
+        (true, false) => (y, h + rad),
+        (false, true) => (y - rad, h + rad),
+        (false, false) => (y - rad, h + 2.0 * rad),
+    };
+    let old = c.clip();
+    c.set_clip(r.intersect(&old));
+    c.fill_round_rect(x, ey, w, eh, rad, fill);
+    c.stroke_round_rect(x, ey, w, eh, rad, 1.0, border);
+    c.set_clip(old);
+    if !top {
+        c.fill_rect(Rect::new(r.x, r.y, r.w, 1).intersect(&old), border);
+    }
+    if !bottom {
+        c.fill_rect(Rect::new(r.x, r.bottom() - 1, r.w, 1).intersect(&old), border);
+    }
+}
+
+fn shell_open(owner: HWND, target: &str) {
+    let op = wide("open");
+    let file = wide(target);
+    unsafe {
+        ShellExecuteW(owner, op.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+// --- Layout ----------------------------------------------------------------------------------
+
+struct Builder<'a> {
+    items: &'a mut Vec<Item>,
+    hits: &'a mut Vec<(Rect, Hit)>,
+    dpi: u32,
+    x: i32,
+    w: i32,
+    y: i32,
+}
+
+impl Builder<'_> {
+    fn d(&self, v: f32) -> i32 {
+        dp(v, self.dpi)
+    }
+
+    fn gap(&mut self, v: f32) {
+        self.y += self.d(v);
+    }
+
+    fn push(&mut self, rect: Rect, kind: Kind) {
+        self.items.push(Item { rect, kind });
+    }
+
+    fn section(&mut self, label: &'static str) {
+        let r = Rect::new(self.x, self.y, self.w, self.d(SECTION_H));
+        self.push(r, Kind::Section(label));
+        self.gap(SECTION_TO_CARD);
+    }
+
+    /// A card (an expander header when `exp` is set). Does not add the gap after it.
+    fn card(&mut self, title: &'static str, desc: &'static str, key: Option<Key>, exp: Option<Exp>) {
+        let h = self.d(if exp.is_some() { EXPANDER_H } else { CARD_H });
+        let r = Rect::new(self.x, self.y, self.w, h);
+        self.push(r, Kind::Card { title, desc, key, exp });
+        if let Some(e) = exp {
+            self.hits.push((r, Hit::Expander(e)));
+        }
+        if let Some(k) = key {
+            let hit = toggle_hit(r, self.dpi);
+            self.hits.push((hit, Hit::Toggle(k)));
+        }
+        self.y += h;
+    }
+
+    /// A toggle card followed by the usual gap.
+    fn toggle_card(&mut self, title: &'static str, desc: &'static str, key: Key) {
+        self.card(title, desc, Some(key), None);
+        self.gap(CARD_GAP);
+    }
+
+    /// A row joined under the card above it.
+    fn child(&mut self, kind: Kind, h: f32) -> Rect {
+        self.gap(CHILD_GAP);
+        let r = Rect::new(self.x, self.y, self.w, self.d(h));
+        self.push(r, kind);
+        self.y += r.h;
+        r
+    }
+
+    fn folder(&mut self, f: Folder) {
+        let r = self.child(Kind::Folder(f), CHILD_H);
+        let b = folder_button(r, self.dpi);
+        self.hits.push((b, Hit::OpenFolder(f)));
+    }
+
+    fn outline(&mut self) {
+        let r = self.child(Kind::Swatches, CHILD_H);
+        for i in 0..OUTLINE_COLORS.len() {
+            let s = swatch_rect(r, i, self.dpi);
+            self.hits.push((s, Hit::Swatch(i)));
+        }
+        let r = self.child(Kind::Width, CHILD_H);
+        let track = width_track(r, self.dpi).inflate(self.d(4.0));
+        self.hits.push((track, Hit::Width));
+    }
+
+    fn radios(&mut self, e: Exp, measure: &mut dyn FnMut(&str, i32, i32) -> i32) {
+        let r = self.child(Kind::Radios(e), 2.0 * RADIO_PAD + 3.0 * RADIO_ROW);
+        let labels = radio_labels(e);
+        let hits = radio_hits(e);
+        for i in 0..3 {
+            let row = radio_row(r, i, self.dpi);
+            let lw = measure(labels[i], self.d(14.0), NORMAL);
+            let hit = Rect::new(row.x - self.d(4.0), row.y, self.d(28.0) + lw + self.d(12.0), row.h);
+            self.hits.push((hit, hits[i]));
+        }
+    }
+}
+
+// --- Page ------------------------------------------------------------------------------------
+
+pub struct SettingsPage {
+    expanded: [bool; EXP_COUNT],
+    scroll: i32,
+    content_h: i32,
+    /// Client rectangle of the last paint.
+    area: Rect,
+    dpi: u32,
+    items: Vec<Item>,
+    hits: Vec<(Rect, Hit)>,
+    hover: Option<Hit>,
+    /// Index into `items` of the hovered card.
+    hover_card: Option<usize>,
+    pressed: Option<Hit>,
+    dragging: bool,
+    last_pos: Option<(i32, i32)>,
+    version: String,
+    /// Displayed folders, refreshed when the language (and so the recordings folder) changes.
+    paths_lang: Option<Lang>,
+    shots_path: String,
+    recs_path: String,
+}
+
+impl SettingsPage {
+    pub fn new() -> Self {
+        let mut expanded = [false; EXP_COUNT];
+        expanded[Exp::Shots as usize] = true;
+        expanded[Exp::Recs as usize] = true;
+        SettingsPage {
+            expanded,
+            scroll: 0,
+            content_h: 0,
+            area: Rect::default(),
+            dpi: 96,
+            items: Vec::new(),
+            hits: Vec::new(),
+            hover: None,
+            hover_card: None,
+            pressed: None,
+            dragging: false,
+            last_pos: None,
+            version: format!("Kirie {VERSION}"),
+            paths_lang: None,
+            shots_path: String::new(),
+            recs_path: String::new(),
+        }
+    }
+
+    fn is_expanded(&self, e: Exp) -> bool {
+        self.expanded[e as usize]
+    }
+
+    /// Rebuilds `items` and `hits` for a page `width` pixels wide and updates `content_h`.
+    /// `measure(text, size, weight)` returns the width of a single line of text.
+    fn layout(&mut self, width: i32, dpi: u32, measure: &mut dyn FnMut(&str, i32, i32) -> i32) {
+        let s = t();
+        let d = |v: f32| dp(v, dpi);
+        let open = self.expanded;
+        let is_open = |e: Exp| open[e as usize];
+        self.items.clear();
+        self.hits.clear();
+
+        let margin = d(MARGIN);
+        let avail = width - 2 * margin;
+        let cw = avail.clamp(d(MIN_CONTENT_W), d(MAX_CONTENT_W));
+        let cx = if avail > cw { (width - cw) / 2 } else { margin };
+        let mut b = Builder { items: &mut self.items, hits: &mut self.hits, dpi, x: cx, w: cw, y: 0 };
+
+        let title = Rect::new(cx, d(TITLE_Y), cw, d(TITLE_H));
+        b.push(title, Kind::Header);
+        b.hits.push((back_rect(title, dpi), Hit::Back));
+        b.y = d(FIRST_SECTION_Y);
+
+        b.section(s.sec_snipping);
+        b.toggle_card(s.auto_copy, s.auto_copy_desc, Key::AutoCopy);
+        b.card(s.auto_save, "", Some(Key::AutoSave), Some(Exp::Shots));
+        if is_open(Exp::Shots) {
+            b.folder(Folder::Shots);
+        }
+        b.gap(CARD_GAP);
+        b.toggle_card(s.ask_save, "", Key::AskSave);
+        b.toggle_card(s.multi_windows, s.multi_windows_desc, Key::Multi);
+        b.card(s.outline, "", Some(Key::Outline), Some(Exp::Outline));
+        if is_open(Exp::Outline) {
+            b.outline();
+        }
+        b.gap(CARD_GAP);
+        b.toggle_card(s.show_toast, s.show_toast_desc, Key::Toast);
+        b.gap(SECTION_GAP - CARD_GAP);
+
+        b.section(s.sec_record);
+        b.card(s.rec_auto_save, "", Some(Key::RecAutoSave), Some(Exp::Recs));
+        if is_open(Exp::Recs) {
+            b.folder(Folder::Recs);
+        }
+        b.gap(CARD_GAP);
+        b.gap(SECTION_GAP - CARD_GAP);
+
+        b.section(s.sec_shortcuts);
+        b.toggle_card(s.hk_win, s.hk_win_desc, Key::HkWin);
+        b.toggle_card(s.hk_prt, s.hk_prt_desc, Key::HkPrt);
+        b.toggle_card(s.hk_record, s.hk_record_desc, Key::HkRec);
+        b.toggle_card(s.startup, s.startup_desc, Key::Startup);
+        b.gap(SECTION_GAP - CARD_GAP);
+
+        b.section(s.sec_appearance);
+        b.card(s.theme, "", None, Some(Exp::Theme));
+        if is_open(Exp::Theme) {
+            b.radios(Exp::Theme, measure);
+        }
+        b.gap(CARD_GAP);
+        b.card(s.language, "", None, Some(Exp::Lang));
+        if is_open(Exp::Lang) {
+            b.radios(Exp::Lang, measure);
+        }
+        b.gap(CARD_GAP);
+        b.gap(SECTION_GAP - CARD_GAP);
+
+        // "About" is plain text and links, without a card.
+        let ax = cx + d(ABOUT_X);
+        let aw = cw - d(ABOUT_X);
+        let line = d(20.0);
+        b.push(Rect::new(ax, b.y, aw, line), Kind::AboutTitle);
+        b.y += d(32.0);
+        b.push(Rect::new(ax, b.y, aw, line), Kind::Version);
+        b.y += d(32.0);
+        b.push(Rect::new(ax, b.y, aw, line), Kind::Copyright);
+        b.y += d(38.0);
+        for (i, link) in [Link::Repo, Link::License].into_iter().enumerate() {
+            if i > 0 {
+                b.y += d(44.0);
+            }
+            let lw = measure(link.label(), d(14.0), NORMAL);
+            let r = Rect::new(cx + d(LINK_X), b.y, lw + 1, line);
+            b.push(r, Kind::Link(link));
+            b.hits.push((r.inflate(d(2.0)), Hit::Link(link)));
+        }
+        b.y += line + d(BOTTOM_PAD);
+        self.content_h = b.y;
+    }
+
+    fn refresh_paths(&mut self) {
+        let l = lang();
+        if self.paths_lang != Some(l) {
+            self.paths_lang = Some(l);
+            self.shots_path = paths::screenshots_dir().display().to_string();
+            self.recs_path = paths::recordings_path().display().to_string();
+        }
+    }
+
+    fn set_scroll(&mut self, v: i32) -> bool {
+        let v = clamp_scroll(v, self.content_h, self.area.h);
+        if v == self.scroll {
+            return false;
+        }
+        self.scroll = v;
+        // What lies under the pointer moved.
+        if let Some((x, y)) = self.last_pos {
+            self.hover = self.hit(x, y);
+            self.hover_card = self.card_at(x, y);
+        }
+        true
+    }
+
+    /// Converts client coordinates to page coordinates (inside the page only).
+    fn to_page(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        self.area.contains(x, y).then_some((x - self.area.x, y - self.area.y + self.scroll))
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+        let (px, py) = self.to_page(x, y)?;
+        // Controls are pushed after the card they sit on.
+        self.hits.iter().rev().find(|(r, _)| r.contains(px, py)).map(|(_, h)| *h)
+    }
+
+    fn card_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (px, py) = self.to_page(x, y)?;
+        self.items.iter().position(|it| matches!(it.kind, Kind::Card { .. }) && it.rect.contains(px, py))
+    }
+
+    /// Sets the outline thickness from a pointer x position (client coordinates).
+    fn set_width_from(&mut self, x: i32) -> bool {
+        let Some(row) = self.items.iter().find(|it| it.kind == Kind::Width).map(|it| it.rect) else {
+            return false;
+        };
+        let track = width_track(row, self.dpi);
+        let t = slider_value(track, x - self.area.x, self.dpi);
+        let v = WIDTH_MIN + (t * (WIDTH_MAX - WIDTH_MIN) as f32).round() as u32;
+        if v == settings::current().outline_width {
+            return false;
+        }
+        settings::update(|s| s.outline_width = v);
+        true
+    }
+
+    fn click(&mut self, owner: HWND, h: Hit) -> PageEvent {
+        match h {
+            Hit::Back => return PageEvent::Back,
+            Hit::Toggle(k) => settings::update(|s| {
+                let v = k.slot(s);
+                *v = !*v;
+            }),
+            Hit::Expander(e) => self.expanded[e as usize] = !self.expanded[e as usize],
+            Hit::OpenFolder(f) => {
+                let dir = match f {
+                    Folder::Shots => paths::screenshots_dir(),
+                    Folder::Recs => paths::recordings_dir(),
+                };
+                shell_open(owner, &dir.display().to_string());
+            }
+            Hit::Swatch(i) => {
+                let c = OUTLINE_COLORS[i];
+                settings::update(|s| s.outline_color = c);
+            }
+            Hit::Width => {}
+            Hit::Theme(m) => settings::update(|s| s.theme = m),
+            Hit::Lang(l) => settings::update(|s| s.language = l),
+            Hit::Link(l) => shell_open(owner, l.url()),
+        }
+        PageEvent::Redraw
+    }
+
+    // --- Public interface ------------------------------------------------------------------
+
+    /// Paints the whole page into `area` (client coordinates; the area below the standard
+    /// caption bar). Also (re)computes the layout used by hit-testing. The background is not
+    /// painted: the window paints Mica or its colour first.
+    pub fn paint(&mut self, c: &mut Canvas, text: &mut TextRenderer, area: Rect, pal: &Palette, dpi: u32) {
+        self.area = area;
+        self.dpi = dpi;
+        self.refresh_paths();
+        let st = settings::current();
+        self.layout(area.w, dpi, &mut |s: &str, size: i32, weight: i32| -> i32 { text.measure(s, size, weight).0 });
+        self.scroll = clamp_scroll(self.scroll, self.content_h, area.h);
+
+        let d = |v: f32| dp(v, dpi);
+        let s = t();
+        let old_clip = c.clip();
+        c.set_clip(area.intersect(&old_clip));
+        let (ox, oy) = (area.x, area.y - self.scroll);
+        let border = card_border(pal);
+        let fs = d(14.0);
+
+        for i in 0..self.items.len() {
+            let it = self.items[i];
+            let r = it.rect.offset(ox, oy);
+            if r.bottom() < area.y || r.y > area.bottom() {
+                continue;
+            }
+            match it.kind {
+                Kind::Header => {
+                    let br = back_rect(r, dpi);
+                    let hover = self.hover == Some(Hit::Back);
+                    let pressed = hover && self.pressed == Some(Hit::Back);
+                    button_bg(c, br, pal, hover, pressed, false, dpf(4.0, dpi));
+                    let (bx, by) = (br.x as f32 + br.w as f32 / 2.0, br.y as f32 + br.h as f32 / 2.0);
+                    back_arrow(c, bx, by, dpf(15.0, dpi), pal.text, dpi);
+                    text.draw(c, s.settings, r, d(TITLE_SIZE), SEMIBOLD, pal.text, Align::Left);
+                }
+                Kind::Section(label) => {
+                    text.draw(c, label, r, fs, SEMIBOLD, pal.text, Align::Left);
+                }
+                Kind::Card { title, desc, key, exp } => {
+                    let open = exp.is_some_and(|e| self.is_expanded(e));
+                    let hover = self.hover_card == Some(i);
+                    draw_card(c, r, (true, !open), card_fill(pal, hover), border, dpi);
+                    let tx = r.x + d(TEXT_X);
+                    let mut right = r.right() - d(TEXT_X);
+                    if let Some(k) = key {
+                        let tr = toggle_rect(r, dpi);
+                        let on = k.get(&st);
+                        toggle(c, tr.x, tr.y, on, self.hover == Some(Hit::Toggle(k)), pal, dpi);
+                        let lr = Rect::new(tr.right() + d(12.0), r.y, d(100.0), r.h);
+                        text.draw(c, if on { s.on } else { s.off }, lr, fs, NORMAL, pal.text, Align::Left);
+                        right = tr.x - d(16.0);
+                    }
+                    if let Some(e) = exp {
+                        let cy = r.y as f32 + r.h as f32 / 2.0;
+                        chevron(c, (r.right() - d(CHEVRON_DX)) as f32, cy, dpf(10.0, dpi), open, pal.text, dpi);
+                        right = right.min(r.right() - d(48.0));
+                        if key.is_none() && !open {
+                            // Current choice, like Windows 11 settings expanders.
+                            let value = match e {
+                                Exp::Theme => theme_label(st.theme),
+                                Exp::Lang => lang_label(st.language),
+                                _ => "",
+                            };
+                            let vr = Rect::new(r.x, r.y, r.w - d(56.0), r.h);
+                            text.draw(c, value, vr, fs, NORMAL, pal.text_secondary, Align::Right);
+                            let (vw, _) = text.measure(value, fs, NORMAL);
+                            right = right.min(vr.right() - vw - d(16.0));
+                        }
+                    }
+                    let tw = (right - tx).max(0);
+                    if desc.is_empty() {
+                        text.draw(c, title, Rect::new(tx, r.y, tw, r.h), fs, NORMAL, pal.text, Align::Left);
+                    } else {
+                        let tr = Rect::new(tx, r.y + d(12.0), tw, d(20.0));
+                        text.draw(c, title, tr, fs, NORMAL, pal.text, Align::Left);
+                        let dr = Rect::new(tx, r.y + d(32.0), tw, d(16.0));
+                        text.draw(c, desc, dr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
+                    }
+                }
+                Kind::Folder(f) => {
+                    draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
+                    let br = folder_button(r, dpi);
+                    let tx = r.x + d(CHILD_TEXT_X);
+                    let tw = (br.x - d(16.0) - tx).max(0);
+                    let (label, path) = match f {
+                        Folder::Shots => (s.shots_saved_in, self.shots_path.as_str()),
+                        Folder::Recs => (s.recs_saved_in, self.recs_path.as_str()),
+                    };
+                    text.draw(c, label, Rect::new(tx, r.y + d(12.0), tw, d(20.0)), fs, NORMAL, pal.text, Align::Left);
+                    let pr = Rect::new(tx, r.y + d(32.0), tw, d(16.0));
+                    text.draw(c, path, pr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
+                    let hover = self.hover == Some(Hit::OpenFolder(f));
+                    standard_button(c, text, br, s.open_folder, pal, hover, dpi);
+                }
+                Kind::Swatches => {
+                    draw_card(c, r, (false, false), card_fill(pal, false), border, dpi);
+                    let lr = Rect::new(r.x + d(CHILD_TEXT_X), r.y, d(200.0), r.h);
+                    text.draw(c, s.outline_color, lr, fs, NORMAL, pal.text, Align::Left);
+                    for (j, col) in OUTLINE_COLORS.iter().enumerate() {
+                        let sr = swatch_rect(r, j, dpi);
+                        let (cx, cy) = (sr.x as f32 + sr.w as f32 / 2.0, sr.y as f32 + sr.h as f32 / 2.0);
+                        let rad = sr.w as f32 / 2.0;
+                        if st.outline_color == *col {
+                            c.stroke_circle(cx, cy, rad, dpf(2.0, dpi), pal.accent);
+                        } else if self.hover == Some(Hit::Swatch(j)) {
+                            c.stroke_circle(cx, cy, rad, 1.0, pal.text_secondary);
+                        }
+                        c.fill_circle(cx, cy, rad - dpf(4.0, dpi), *col);
+                        c.stroke_circle(cx, cy, rad - dpf(4.0, dpi), 1.0, pal.control_border);
+                    }
+                }
+                Kind::Width => {
+                    draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
+                    let lr = Rect::new(r.x + d(CHILD_TEXT_X), r.y, d(200.0), r.h);
+                    text.draw(c, s.outline_width, lr, fs, NORMAL, pal.text, Align::Left);
+                    let tr = width_track(r, dpi);
+                    let v = st.outline_width.clamp(WIDTH_MIN, WIDTH_MAX);
+                    slider(c, tr, (v - WIDTH_MIN) as f32 / (WIDTH_MAX - WIDTH_MIN) as f32, pal, dpi);
+                    let vr = Rect::new(tr.right() + d(8.0), r.y, d(SLIDER_LABEL_W - 8.0), r.h);
+                    let label = PX_LABELS[(v - 1) as usize];
+                    text.draw(c, label, vr, fs, NORMAL, pal.text, Align::Left);
+                }
+                Kind::Radios(e) => {
+                    draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
+                    let labels = radio_labels(e);
+                    let hits = radio_hits(e);
+                    for j in 0..3 {
+                        let row = radio_row(r, j, dpi);
+                        let selected = match hits[j] {
+                            Hit::Theme(m) => st.theme == m,
+                            Hit::Lang(l) => st.language == l,
+                            _ => false,
+                        };
+                        let rs = d(20.0);
+                        let hover = self.hover == Some(hits[j]);
+                        radio(c, row.x, row.y + (row.h - rs) / 2, selected, hover, pal, dpi);
+                        let lr = Rect::new(row.x + d(28.0), row.y, (row.w - d(28.0)).max(0), row.h);
+                        text.draw(c, labels[j], lr, fs, NORMAL, pal.text, Align::Left);
+                    }
+                }
+                Kind::AboutTitle => {
+                    text.draw(c, s.about_title, r, fs, SEMIBOLD, pal.text, Align::Left);
+                }
+                Kind::Version => {
+                    text.draw(c, &self.version, r, fs, NORMAL, pal.text, Align::Left);
+                }
+                Kind::Copyright => {
+                    text.draw(c, s.about_copyright, r, fs, NORMAL, pal.text, Align::Left);
+                }
+                Kind::Link(l) => {
+                    let hover = self.hover == Some(Hit::Link(l));
+                    hyperlink(c, text, (r.x, r.y, r.h), l.label(), fs, pal, hover);
+                }
+            }
+        }
+
+        // Thin overlay scrollbar.
+        if self.content_h > area.h && area.h > d(16.0) {
+            let track_h = (area.h - d(8.0)) as f32;
+            let thumb_h = (track_h * area.h as f32 / self.content_h as f32).max(dpf(32.0, dpi));
+            let thumb_h = thumb_h.min(track_h);
+            let max_scroll = (self.content_h - area.h) as f32;
+            let ty = area.y as f32 + dpf(4.0, dpi) + (track_h - thumb_h) * (self.scroll as f32 / max_scroll);
+            let tx = (area.right() - d(7.0)) as f32;
+            c.fill_round_rect(tx, ty, dpf(3.0, dpi), thumb_h, dpf(1.5, dpi), pal.text_secondary.with_alpha(0x90));
+        }
+        c.set_clip(old_clip);
+    }
+
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> PageEvent {
+        self.last_pos = Some((x, y));
+        if self.dragging {
+            return if self.set_width_from(x) { PageEvent::Redraw } else { PageEvent::None };
+        }
+        let (h, card) = (self.hit(x, y), self.card_at(x, y));
+        if h != self.hover || card != self.hover_card {
+            self.hover = h;
+            self.hover_card = card;
+            PageEvent::Redraw
+        } else {
+            PageEvent::None
+        }
+    }
+
+    /// Button press: starts dragging the thickness slider, or arms a click.
+    pub fn mouse_down(&mut self, x: i32, y: i32) -> PageEvent {
+        self.last_pos = Some((x, y));
+        let h = self.hit(x, y);
+        self.pressed = h;
+        if h == Some(Hit::Width) {
+            self.dragging = true;
+            self.set_width_from(x);
+            return PageEvent::Redraw;
+        }
+        if h.is_some() {
+            PageEvent::Redraw
+        } else {
+            PageEvent::None
+        }
+    }
+
+    /// Button release: clicks the control that was pressed if the pointer is still on it.
+    pub fn mouse_up(&mut self, owner: HWND, x: i32, y: i32) -> PageEvent {
+        self.last_pos = Some((x, y));
+        let pressed = self.pressed.take();
+        if self.dragging {
+            self.dragging = false;
+            self.hover = self.hit(x, y);
+            return PageEvent::Redraw;
+        }
+        match pressed {
+            Some(p) if self.hit(x, y) == Some(p) => self.click(owner, p),
+            Some(_) => PageEvent::Redraw,
+            None => PageEvent::None,
+        }
+    }
+
+    pub fn mouse_leave(&mut self) -> PageEvent {
+        self.last_pos = None;
+        if self.dragging {
+            return PageEvent::None;
+        }
+        if self.hover.is_some() || self.hover_card.is_some() {
+            self.hover = None;
+            self.hover_card = None;
+            PageEvent::Redraw
+        } else {
+            PageEvent::None
+        }
+    }
+
+    /// Mouse wheel, in raw `WHEEL_DELTA` units (positive = away from the user = scroll up).
+    pub fn wheel(&mut self, delta: i32) -> PageEvent {
+        let step = (delta as f32 / 120.0 * dpf(WHEEL_STEP, self.dpi)).round() as i32;
+        if self.set_scroll(self.scroll - step) {
+            PageEvent::Redraw
+        } else {
+            PageEvent::None
+        }
+    }
+
+    /// Key press: Esc, Backspace and Alt+Left go back; arrows, Page Up/Down, Home and End scroll.
+    pub fn key(&mut self, vk: u32) -> PageEvent {
+        const ESC: u32 = VK_ESCAPE as u32;
+        const BACK: u32 = VK_BACK as u32;
+        const LEFT: u32 = VK_LEFT as u32;
+        const UP: u32 = VK_UP as u32;
+        const DOWN: u32 = VK_DOWN as u32;
+        const PRIOR: u32 = VK_PRIOR as u32;
+        const NEXT: u32 = VK_NEXT as u32;
+        const HOME: u32 = VK_HOME as u32;
+        const END: u32 = VK_END as u32;
+        let line = dp(WHEEL_STEP, self.dpi);
+        let page = (self.area.h - line).max(line);
+        let target = match vk {
+            ESC | BACK => return PageEvent::Back,
+            LEFT if unsafe { GetKeyState(VK_MENU as i32) } < 0 => return PageEvent::Back,
+            UP => self.scroll - line,
+            DOWN => self.scroll + line,
+            PRIOR => self.scroll - page,
+            NEXT => self.scroll + page,
+            HOME => 0,
+            END => self.content_h,
+            _ => return PageEvent::None,
+        };
+        if self.set_scroll(target) {
+            PageEvent::Redraw
+        } else {
+            PageEvent::None
+        }
+    }
+
+    /// `true` over links.
+    pub fn wants_hand_cursor(&self, x: i32, y: i32) -> bool {
+        matches!(self.hit(x, y), Some(Hit::Link(_)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measure(s: &str, size: i32, _weight: i32) -> i32 {
+        s.chars().count() as i32 * size / 2
+    }
+
+    /// A page laid out at 96 dpi in a 1084×800 area starting 31 px below the window top.
+    fn page(expanded: [bool; EXP_COUNT]) -> SettingsPage {
+        let mut p = SettingsPage::new();
+        p.expanded = expanded;
+        p.area = Rect::new(0, 31, 1084, 800);
+        p.layout(p.area.w, 96, &mut measure);
+        p
+    }
+
+    fn open(list: &[Exp]) -> [bool; EXP_COUNT] {
+        let mut e = [false; EXP_COUNT];
+        for x in list {
+            e[*x as usize] = true;
+        }
+        e
+    }
+
+    fn card(p: &SettingsPage, pred: impl Fn(&Kind) -> bool) -> Rect {
+        p.items.iter().find(|it| pred(&it.kind)).map(|it| it.rect).expect("item")
+    }
+
+    #[test]
+    fn expanding_adds_child_rows() {
+        let closed = page(open(&[])).content_h;
+        let one = dp(CHILD_GAP, 96) + dp(CHILD_H, 96);
+        assert_eq!(page(open(&[Exp::Shots])).content_h, closed + one);
+        assert_eq!(page(open(&[Exp::Recs])).content_h, closed + one);
+        assert_eq!(page(open(&[Exp::Outline])).content_h, closed + 2 * one);
+        let radios = dp(CHILD_GAP, 96) + dp(2.0 * RADIO_PAD + 3.0 * RADIO_ROW, 96);
+        assert_eq!(page(open(&[Exp::Theme, Exp::Lang])).content_h, closed + 2 * radios);
+        assert_eq!(page(open(&[Exp::Shots, Exp::Outline])).content_h, closed + 3 * one);
+    }
+
+    #[test]
+    fn layout_matches_reference_metrics() {
+        let p = page(open(&[Exp::Shots]));
+        // 1084 px wide: 57 px margins on both sides.
+        let first = card(&p, |k| matches!(k, Kind::Card { key: Some(Key::AutoCopy), .. }));
+        assert_eq!(first, Rect::new(57, 77 + 29, 1084 - 114, 62));
+        let save = card(&p, |k| matches!(k, Kind::Card { key: Some(Key::AutoSave), .. }));
+        assert_eq!(save.y, first.bottom() + 6);
+        assert_eq!(save.h, 64);
+        let folder = card(&p, |k| *k == Kind::Folder(Folder::Shots));
+        assert_eq!(folder.y, save.bottom() + 1);
+        // Content never grows past 1000 px and is centred beyond that.
+        let mut wide = SettingsPage::new();
+        wide.layout(2000, 96, &mut measure);
+        let first = card(&wide, |k| matches!(k, Kind::Card { key: Some(Key::AutoCopy), .. }));
+        assert_eq!((first.x, first.w), (500, 1000));
+    }
+
+    #[test]
+    fn scroll_is_clamped() {
+        assert_eq!(clamp_scroll(-5, 1000, 400), 0);
+        assert_eq!(clamp_scroll(700, 1000, 400), 600);
+        assert_eq!(clamp_scroll(50, 300, 400), 0);
+
+        let mut p = page(open(&[]));
+        p.area.h = 400;
+        let max = p.content_h - 400;
+        assert!(max > 0);
+        assert_eq!(p.wheel(-120), PageEvent::Redraw);
+        assert_eq!(p.scroll, 48);
+        p.wheel(-120 * 1000);
+        assert_eq!(p.scroll, max);
+        assert_eq!(p.wheel(-120), PageEvent::None);
+        p.wheel(120 * 1000);
+        assert_eq!(p.scroll, 0);
+        assert_eq!(p.wheel(120), PageEvent::None);
+        assert_eq!(p.key(VK_END as u32), PageEvent::Redraw);
+        assert_eq!(p.scroll, max);
+        p.key(VK_HOME as u32);
+        assert_eq!(p.scroll, 0);
+    }
+
+    #[test]
+    fn hit_testing() {
+        let mut p = page(open(&[Exp::Shots]));
+        let first = card(&p, |k| matches!(k, Kind::Card { key: Some(Key::AutoCopy), .. }));
+        let tr = toggle_rect(first, 96);
+        // Page coordinates -> client coordinates (area starts at y = 31).
+        let (x, y) = (tr.x + 10, tr.y + 10 + 31);
+        assert_eq!(p.hit(x, y), Some(Hit::Toggle(Key::AutoCopy)));
+        // The On/Off label is part of the toggle.
+        assert_eq!(p.hit(tr.right() + 30, y), Some(Hit::Toggle(Key::AutoCopy)));
+        // The body of a plain card does nothing; the body of an expander toggles it.
+        assert_eq!(p.hit(first.x + 20, y), None);
+        let save = card(&p, |k| matches!(k, Kind::Card { key: Some(Key::AutoSave), .. }));
+        assert_eq!(p.hit(save.x + 20, save.y + 31 + 10), Some(Hit::Expander(Exp::Shots)));
+        let st = toggle_rect(save, 96);
+        assert_eq!(p.hit(st.x + 5, st.y + 31 + 5), Some(Hit::Toggle(Key::AutoSave)));
+        let folder = card(&p, |k| *k == Kind::Folder(Folder::Shots));
+        let b = folder_button(folder, 96);
+        assert_eq!(p.hit(b.x + 5, b.y + 31 + 5), Some(Hit::OpenFolder(Folder::Shots)));
+        // Back button, left of the title.
+        assert_eq!(p.hit(20, 31 + 30), Some(Hit::Back));
+        // Outside the page area.
+        assert_eq!(p.hit(x, 10), None);
+        // Scrolling moves the targets.
+        p.scroll = 50;
+        assert_eq!(p.hit(x, y - 50), Some(Hit::Toggle(Key::AutoCopy)));
+        assert_ne!(p.hit(x, y), Some(Hit::Toggle(Key::AutoCopy)));
+    }
+
+    #[test]
+    fn back_keys() {
+        let mut p = page(open(&[]));
+        assert_eq!(p.key(VK_ESCAPE as u32), PageEvent::Back);
+        assert_eq!(p.key(VK_BACK as u32), PageEvent::Back);
+    }
+}

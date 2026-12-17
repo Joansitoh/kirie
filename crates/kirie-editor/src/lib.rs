@@ -7,6 +7,7 @@ mod glyphs;
 mod guides;
 mod ocr;
 mod redact;
+mod settings_page;
 mod share;
 mod strings;
 mod textsel;
