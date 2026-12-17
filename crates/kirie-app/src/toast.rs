@@ -11,9 +11,9 @@ use std::ptr::null_mut;
 use kirie_core::i18n::{lang, t, Lang};
 use kirie_core::icons::{self, Icon};
 use kirie_core::raster::polygon_mask;
+use kirie_core::settings;
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
-use kirie_core::settings;
 use kirie_core::ui::{button_bg, show_menu, standard_button, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dwm_set, rect_from_win, set_corners, set_dark_mode, x_lparam, y_lparam, BackBuffer,

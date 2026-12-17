@@ -7,12 +7,12 @@ use std::ptr::null_mut;
 
 use kirie_core::i18n::t;
 use kirie_core::icons::{self, Icon};
+use kirie_core::raster::polygon_mask;
 use kirie_core::raster::{over, Canvas, Color, Mask, Rect};
 use kirie_core::settings::{self, SnipMode, DELAYS};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, MenuItem};
-use kirie_core::raster::polygon_mask;
 use kirie_core::win::{
     create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point, rect_from_win,
     set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE,
@@ -33,10 +33,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsWindow, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor, SetTimer, SetWindowPos,
     SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER,
-    WS_OVERLAPPEDWINDOW,
+    SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::actions;
@@ -769,7 +768,8 @@ impl Editor {
         let (pb, gap, pad) = (dp(32.0, d), dp(4.0, d), dp(6.0, d));
         let es = strings::s();
         let fs = dp(14.0, d);
-        let copy_w = dp(8.0, d) + dp(16.0, d) + dp(8.0, d) + self.text.measure(es.copy_all_text, fs, NORMAL).0 + dp(12.0, d);
+        let copy_w =
+            dp(8.0, d) + dp(16.0, d) + dp(8.0, d) + self.text.measure(es.copy_all_text, fs, NORMAL).0 + dp(12.0, d);
         let red_w = dp(8.0, d)
             + dp(16.0, d)
             + dp(8.0, d)
@@ -960,8 +960,11 @@ impl Editor {
         let d = self.dpi;
         let es = strings::s();
         let pal = self.pal;
-        let (keys, tail) =
-            if self.video { (es.empty_record_keys, es.empty_record_tail) } else { (es.empty_snip_keys, es.empty_snip_tail) };
+        let (keys, tail) = if self.video {
+            (es.empty_record_keys, es.empty_record_tail)
+        } else {
+            (es.empty_snip_keys, es.empty_snip_tail)
+        };
         let fs = dp(14.0, d);
         let space = self.text.measure(" ", fs, NORMAL).0.max(dp(4.0, d));
         let key = dp(14.0, d);
@@ -1172,7 +1175,14 @@ impl Editor {
                         c.fill_round_rect(x, y, w, h, rad, pal.control);
                         c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.control_border);
                     } else if hover {
-                        c.fill_round_rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, rad, if pressed { pal.pressed } else { pal.hover });
+                        c.fill_round_rect(
+                            x + 1.0,
+                            y + 1.0,
+                            w - 2.0,
+                            h - 2.0,
+                            rad,
+                            if pressed { pal.pressed } else { pal.hover },
+                        );
                     }
                     let g = if it.cmd == Cmd::CaptureSnip { Glyph::Camera } else { Glyph::Video };
                     glyphs::draw_centered(c, g, r.offset(0, -dp(1.0, d)), dpf(16.0, d), fg);
@@ -1206,7 +1216,14 @@ impl Editor {
                 Kind::Tool => {
                     let sel = self.selected(it.cmd);
                     if sel {
-                        c.fill_round_rect(x, y, w, h, rad, if hover { pal.control.mix(pal.hover, 0.5) } else { pal.control });
+                        c.fill_round_rect(
+                            x,
+                            y,
+                            w,
+                            h,
+                            rad,
+                            if hover { pal.control.mix(pal.hover, 0.5) } else { pal.control },
+                        );
                         c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.control_border);
                     } else {
                         button_bg(c, r, &pal, hover, pressed, false, rad);
@@ -1265,8 +1282,11 @@ impl Editor {
                 Kind::Labeled => {
                     button_bg(c, r, &pal, hover, pressed, false, rad);
                     let es = strings::s();
-                    let (g, label) =
-                        if it.cmd == Cmd::Redact { (Glyph::Redact, es.redact) } else { (Glyph::CopyText, es.copy_all_text) };
+                    let (g, label) = if it.cmd == Cmd::Redact {
+                        (Glyph::Redact, es.redact)
+                    } else {
+                        (Glyph::CopyText, es.copy_all_text)
+                    };
                     let ir = Rect::new(r.x + dp(8.0, d), r.y, dp(16.0, d), r.h);
                     glyphs::draw_centered(c, g, ir, dpf(16.0, d), fg);
                     let tr = Rect::new(ir.right() + dp(8.0, d), r.y, r.right() - ir.right() - dp(8.0, d), r.h);
