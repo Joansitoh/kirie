@@ -24,13 +24,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, HICON}
 #[derive(Clone, Copy)]
 pub struct Callbacks {
     pub new_snip: fn(HWND),
+    /// "New" while the camera/video switch is on video.
+    pub new_recording: fn(HWND),
     pub open_settings: fn(HWND),
 }
 
 fn noop(_: HWND) {}
 
 thread_local! {
-    static CALLBACKS: Cell<Callbacks> = const { Cell::new(Callbacks { new_snip: noop, open_settings: noop }) };
+    static CALLBACKS: Cell<Callbacks> = const { Cell::new(Callbacks { new_snip: noop, new_recording: noop, open_settings: noop }) };
     static EDITORS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static LAST: Cell<HWND> = const { Cell::new(null_mut()) };
     static PENDING: RefCell<Vec<(HWND, Image, Option<PathBuf>)>> = const { RefCell::new(Vec::new()) };

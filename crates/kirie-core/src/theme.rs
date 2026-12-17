@@ -46,7 +46,7 @@ impl Palette {
             Palette {
                 dark,
                 window: Color::hex(0x202020),
-                canvas: Color::hex(0x1A1A1A),
+                canvas: Color::hex(0x2C2C2C),
                 flyout: Color::hex(0x2C2C2C),
                 flyout_border: Color::argb(0x33, 0x00, 0x00, 0x00).mix(Color::hex(0x3F3F3F), 0.7),
                 text: Color::hex(0xFFFFFF),
@@ -55,7 +55,7 @@ impl Palette {
                 hover: Color::argb(0x10, 0xFF, 0xFF, 0xFF),
                 pressed: Color::argb(0x0A, 0xFF, 0xFF, 0xFF),
                 selected: Color::argb(0x1A, 0xFF, 0xFF, 0xFF),
-                divider: Color::argb(0x18, 0xFF, 0xFF, 0xFF),
+                divider: Color::argb(0x14, 0xFF, 0xFF, 0xFF),
                 control: Color::argb(0x10, 0xFF, 0xFF, 0xFF),
                 control_border: Color::argb(0x20, 0xFF, 0xFF, 0xFF),
                 accent,

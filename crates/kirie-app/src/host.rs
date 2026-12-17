@@ -356,6 +356,10 @@ pub fn run(cmd: Command) -> i32 {
             let src = Source::Editor(from as isize);
             defer(move || request_snip(src, None, settings::current().delay))
         },
+        new_recording: |from| {
+            let src = Source::Editor(from as isize);
+            defer(move || request_record(src))
+        },
         open_settings: crate::settings_window::open,
     });
     execute(cmd);

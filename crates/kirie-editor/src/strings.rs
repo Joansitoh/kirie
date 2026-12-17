@@ -27,6 +27,17 @@ pub struct EdStrings {
     pub text_copied: &'static str,
     pub redact_none: &'static str,
     pub redacted_n: &'static str,
+    pub capture_snip: &'static str,
+    pub capture_video: &'static str,
+    pub show_ruler: &'static str,
+    pub show_protractor: &'static str,
+    pub open_screenshots: &'static str,
+    /// Empty state: "<press> ⊞ <snip_keys> <snip_tail>".
+    pub empty_press: &'static str,
+    pub empty_snip_keys: &'static str,
+    pub empty_snip_tail: &'static str,
+    pub empty_record_keys: &'static str,
+    pub empty_record_tail: &'static str,
 }
 
 static ES: EdStrings = EdStrings {
@@ -54,6 +65,16 @@ static ES: EdStrings = EdStrings {
     text_copied: "Texto copiado",
     redact_none: "No se han encontrado correos ni teléfonos",
     redacted_n: "Elementos ocultados: {n}",
+    capture_snip: "Recorte",
+    capture_video: "Grabación de pantalla",
+    show_ruler: "Mostrar regla",
+    show_protractor: "Mostrar transportador",
+    open_screenshots: "Abrir carpeta de capturas de pantalla",
+    empty_press: "Presione",
+    empty_snip_keys: "+ Mayús + S",
+    empty_snip_tail: "para iniciar un recorte",
+    empty_record_keys: "+ Mayús + R",
+    empty_record_tail: "para iniciar una grabación",
 };
 
 static EN: EdStrings = EdStrings {
@@ -82,6 +103,16 @@ static EN: EdStrings = EdStrings {
     text_copied: "Text copied",
     redact_none: "No email addresses or phone numbers found",
     redacted_n: "Items redacted: {n}",
+    capture_snip: "Snip",
+    capture_video: "Screen recording",
+    show_ruler: "Show ruler",
+    show_protractor: "Show protractor",
+    open_screenshots: "Open screenshots folder",
+    empty_press: "Press",
+    empty_snip_keys: "+ Shift + S",
+    empty_snip_tail: "to start a snip",
+    empty_record_keys: "+ Shift + R",
+    empty_record_tail: "to start a recording",
 };
 
 /// Current string table.
