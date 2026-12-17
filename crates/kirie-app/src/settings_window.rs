@@ -502,7 +502,15 @@ impl SettingsWindow {
                     let tx = r.x + pad;
                     let tw = (cr.x - tx - pad).max(0);
                     if desc.is_empty() {
-                        self.text.draw(c, title, Rect::new(tx, r.y, tw, r.h), dp(14.0, d), NORMAL, pal.text, Align::Left);
+                        self.text.draw(
+                            c,
+                            title,
+                            Rect::new(tx, r.y, tw, r.h),
+                            dp(14.0, d),
+                            NORMAL,
+                            pal.text,
+                            Align::Left,
+                        );
                     } else {
                         let lh = dp(20.0, d);
                         let ty = r.y + (r.h - 2 * lh) / 2;
@@ -522,9 +530,14 @@ impl SettingsWindow {
                             toggle(c, cr.x, cr.y, key_value(&st, *k), hover, &pal, d);
                         }
                         _ => {
-                            let label = if *ctl == Ctl::Theme { theme_label(st.theme) } else { lang_label(st.language) };
+                            let label =
+                                if *ctl == Ctl::Theme { theme_label(st.theme) } else { lang_label(st.language) };
                             let rad = dpf(4.0, d);
-                            let fill = if pal.dark { Color::argb(0x0F, 0xFF, 0xFF, 0xFF) } else { Color::argb(0xB3, 0xFF, 0xFF, 0xFF) };
+                            let fill = if pal.dark {
+                                Color::argb(0x0F, 0xFF, 0xFF, 0xFF)
+                            } else {
+                                Color::argb(0xB3, 0xFF, 0xFF, 0xFF)
+                            };
                             let (fx, fy, fw, fh) = (cr.x as f32, cr.y as f32, cr.w as f32, cr.h as f32);
                             c.fill_round_rect(fx, fy, fw, fh, rad, if hover { fill.mix(pal.hover, 0.5) } else { fill });
                             c.stroke_round_rect(fx, fy, fw, fh, rad, 1.0, pal.control_border);

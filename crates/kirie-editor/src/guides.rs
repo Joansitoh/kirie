@@ -93,8 +93,7 @@ impl Ruler {
         });
         c.blend_mask(&m, body_color(pal));
         // Outline.
-        let corners =
-            [self.point_at(-hl, -hw), self.point_at(hl, -hw), self.point_at(hl, hw), self.point_at(-hl, hw)];
+        let corners = [self.point_at(-hl, -hw), self.point_at(hl, -hw), self.point_at(hl, hw), self.point_at(-hl, hw)];
         for i in 0..4 {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
             c.line(a.0, a.1, b.0, b.1, 1.0, pal.control_border);
