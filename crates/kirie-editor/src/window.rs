@@ -984,8 +984,12 @@ impl Editor {
         let pad = dpf(2.0, self.dpi);
         let rad = dpf(2.0, self.dpi);
         let accent = self.pal.accent;
+        let hidden = self.doc.as_ref().map(|d| d.redactions()).unwrap_or_default();
         for (i, w) in t.words.iter().enumerate() {
             let r = w.rect;
+            if covered(&r, &hidden) {
+                continue;
+            }
             let (x, y) = (ox + r.x * z - pad, oy + r.y * z - pad);
             let (ww, hh) = (r.w * z + 2.0 * pad, r.h * z + 2.0 * pad);
             if sel.as_ref().map(|s| s.contains(&i)).unwrap_or(false) {
