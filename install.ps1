@@ -119,6 +119,10 @@ function Get-Release($Headers) {
     try {
         return Invoke-RestMethod -Uri $url -Headers $Headers -UseBasicParsing
     } catch {
+        if ($Headers.ContainsKey('Authorization')) {
+            Stop-WithError (T "No se encontro ninguna version publicada de $AppName$(if ($Version) { " $Version" })." `
+                             "No published $AppName release$(if ($Version) { " $Version" }) was found.")
+        }
         Stop-WithError (T "No se encontro ninguna version publicada de $AppName. Si el repositorio es privado, inicia sesion con 'gh auth login' o define GITHUB_TOKEN." `
                          "No published $AppName release was found. If the repository is private, run 'gh auth login' or set GITHUB_TOKEN.")
     }

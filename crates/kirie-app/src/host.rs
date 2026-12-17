@@ -13,8 +13,7 @@ use kirie_core::settings::{self, Settings};
 use kirie_core::theme::current_palette;
 use kirie_core::ui::{hicon_from_image, show_menu, MenuItem};
 use kirie_core::win::{
-    defer,
-    class_name, create_window, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
+    class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
 use kirie_core::{clipboard, encode, paths, Image, Rect, SnipMode};
@@ -55,7 +54,7 @@ impl Command {
     pub fn parse(args: &[String]) -> Command {
         let Some(a) = args.first() else { return Command::Open };
         let lower = a.to_ascii_lowercase();
-        let flag = lower.trim_start_matches(|c| c == '-' || c == '/');
+        let flag = lower.trim_start_matches(['-', '/']);
         match flag {
             "background" | "tray" | "silent" => Command::Background,
             "settings" => Command::Settings,

@@ -525,12 +525,8 @@ impl Overlay {
     }
 
     fn delay_menu_args(&self) -> (Rect, Vec<MenuItem>) {
-        let anchor = self
-            .buttons
-            .iter()
-            .find(|(x, _)| *x == Btn::Delay)
-            .map(|(_, r)| self.screen_rect(*r))
-            .unwrap_or_default();
+        let anchor =
+            self.buttons.iter().find(|(x, _)| *x == Btn::Delay).map(|(_, r)| self.screen_rect(*r)).unwrap_or_default();
         let items = DELAYS.iter().map(|&d| MenuItem::new(d + 1, delay_label(d)).checked(d == self.delay)).collect();
         (anchor, items)
     }
