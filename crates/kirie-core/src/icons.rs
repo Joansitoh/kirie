@@ -71,11 +71,6 @@ impl Pen<'_> {
         self.m.ring_round_rect(a.0, a.1, w * s, h * s, rad * s, self.r * 2.0);
     }
 
-    fn fill_rr(&mut self, x: f32, y: f32, w: f32, h: f32, rad: f32) {
-        let (a, s) = (self.p(x, y), self.s);
-        self.m.fill_round_rect(a.0, a.1, w * s, h * s, rad * s);
-    }
-
     fn circle(&mut self, cx: f32, cy: f32, rad: f32) {
         let a = self.p(cx, cy);
         self.m.ring(a.0, a.1, rad * self.s, self.r * 2.0);

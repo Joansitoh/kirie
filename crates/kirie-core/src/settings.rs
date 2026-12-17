@@ -241,7 +241,7 @@ pub fn set_on_change(cb: fn(&Settings, &Settings)) {
 pub fn update(f: impl FnOnce(&mut Settings)) {
     let (old, new) = CURRENT.with(|c| {
         let old = c.borrow().clone();
-        f(&mut *c.borrow_mut());
+        f(&mut c.borrow_mut());
         let new = c.borrow().clone();
         (old, new)
     });

@@ -16,8 +16,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, PostMessageW, PostQuitMessage,
     ShowWindow, TranslateMessage, CS_DROPSHADOW, HICON, ICONINFO, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
-    WM_PAINT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::icons::{self, Icon};
@@ -26,9 +26,8 @@ use crate::raster::{Canvas, Color, Rect};
 use crate::text::{Align, TextRenderer, NORMAL};
 use crate::theme::Palette;
 use crate::win::{
-    WM_MOUSELEAVE,
     create_dib, create_window, dp, dpf, dwm_set, force_foreground, monitor_of_point, set_corners, set_dark_mode,
-    x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND,
+    x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND, WM_MOUSELEAVE,
 };
 
 // --- Drawing helpers -------------------------------------------------------------------------
