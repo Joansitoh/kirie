@@ -52,6 +52,28 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# Only for WinRT / COM features windows-sys cannot express (Media Foundation recording, OCR,
+# the share sheet). Keep one feature per line; add what you need in alphabetical order.
+[workspace.dependencies.windows]
+version = "0.61.3"
+features = [
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "allow"
 
