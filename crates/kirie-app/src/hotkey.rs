@@ -3,7 +3,8 @@
 //! `Win+Shift+S` is first registered with `RegisterHotKey`. Windows normally owns that
 //! combination (it belongs to the system snipping experience), so when registration fails Kirie
 //! falls back to a low-level keyboard hook that intercepts the chord before the shell sees it.
-//! The Print Screen key always goes through the hook.
+//! The Print Screen key always goes through the hook. `Win+Shift+R` (screen recording) follows
+//! the same register-then-hook approach.
 
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -21,15 +22,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use crate::host::WM_HOOK_SNIP;
+use crate::host::{WM_HOOK_RECORD, WM_HOOK_SNIP};
 
 pub const HOTKEY_ID_SNIP: i32 = 1;
+pub const HOTKEY_ID_RECORD: i32 = 2;
 
 static HOOK: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static TARGET: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static HOOK_WIN_S: AtomicBool = AtomicBool::new(false);
 static HOOK_PRTSC: AtomicBool = AtomicBool::new(false);
+static HOOK_WIN_R: AtomicBool = AtomicBool::new(false);
 static S_HELD: AtomicBool = AtomicBool::new(false);
+static R_HELD: AtomicBool = AtomicBool::new(false);
 static PRT_HELD: AtomicBool = AtomicBool::new(false);
 
 /// What ended up active after [`configure`].
@@ -37,6 +41,8 @@ static PRT_HELD: AtomicBool = AtomicBool::new(false);
 pub struct Status {
     /// `Win+Shift+S` registered as a normal hotkey (Windows did not own it).
     pub registered: bool,
+    /// `Win+Shift+R` registered as a normal hotkey.
+    pub record_registered: bool,
     /// The low-level hook is installed.
     pub hooked: bool,
 }
@@ -85,6 +91,22 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     return 1;
                 }
             }
+            if k.vkCode == b'R' as u32 && HOOK_WIN_R.load(Ordering::Relaxed) {
+                if down {
+                    if R_HELD.load(Ordering::Relaxed) {
+                        return 1;
+                    }
+                    let win = pressed(VK_LWIN) || pressed(VK_RWIN);
+                    if win && pressed(VK_SHIFT) && !pressed(VK_CONTROL) && !pressed(VK_MENU) {
+                        R_HELD.store(true, Ordering::Relaxed);
+                        mask_win_key();
+                        PostMessageW(target, WM_HOOK_RECORD, 0, 0);
+                        return 1;
+                    }
+                } else if up && R_HELD.swap(false, Ordering::Relaxed) {
+                    return 1;
+                }
+            }
             if k.vkCode == VK_SNAPSHOT as u32 && HOOK_PRTSC.load(Ordering::Relaxed) {
                 let modded = pressed(VK_MENU) || pressed(VK_CONTROL) || pressed(VK_LWIN) || pressed(VK_RWIN);
                 if down && !modded {
@@ -102,7 +124,7 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 }
 
 /// (Re)configures the global shortcuts for the host window.
-pub fn configure(host: HWND, win_shift_s: bool, print_screen: bool) -> Status {
+pub fn configure(host: HWND, win_shift_s: bool, print_screen: bool, win_shift_r: bool) -> Status {
     let mut st = Status::default();
     TARGET.store(host as *mut c_void, Ordering::Relaxed);
     unsafe {
@@ -114,7 +136,15 @@ pub fn configure(host: HWND, win_shift_s: bool, print_screen: bool) -> Status {
         }
         HOOK_WIN_S.store(hook_win_s, Ordering::Relaxed);
         HOOK_PRTSC.store(print_screen, Ordering::Relaxed);
-        let need_hook = hook_win_s || print_screen;
+        UnregisterHotKey(host, HOTKEY_ID_RECORD);
+        let mut hook_win_r = false;
+        if win_shift_r {
+            st.record_registered =
+                RegisterHotKey(host, HOTKEY_ID_RECORD, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, b'R' as u32) != 0;
+            hook_win_r = !st.record_registered;
+        }
+        HOOK_WIN_R.store(hook_win_r, Ordering::Relaxed);
+        let need_hook = hook_win_s || print_screen || hook_win_r;
         let current = HOOK.load(Ordering::Relaxed);
         if need_hook && current.is_null() {
             let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), hinstance(), 0);
@@ -131,6 +161,7 @@ pub fn configure(host: HWND, win_shift_s: bool, print_screen: bool) -> Status {
 pub fn shutdown(host: HWND) {
     unsafe {
         UnregisterHotKey(host, HOTKEY_ID_SNIP);
+        UnregisterHotKey(host, HOTKEY_ID_RECORD);
         let h = HOOK.swap(null_mut(), Ordering::Relaxed);
         if !h.is_null() {
             UnhookWindowsHookEx(h);

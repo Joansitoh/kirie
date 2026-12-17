@@ -9,7 +9,7 @@ use kirie_core::icons;
 use kirie_core::settings::{self, Settings};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette, ThemeMode};
-use kirie_core::ui::{popup_recently_closed, show_menu, slider, slider_value, toggle, MenuItem};
+use kirie_core::ui::{popup_recently_closed, show_menu, slider, slider_value, standard_button, toggle, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dpi_of, force_foreground, handler, monitor_of_point, monitor_of_window,
     rect_from_win, set_backdrop, set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc,
@@ -51,6 +51,7 @@ thread_local! {
 enum Key {
     HkWin,
     HkPrt,
+    HkRec,
     AutoCopy,
     AutoSave,
     AskSave,
@@ -58,6 +59,7 @@ enum Key {
     Toast,
     Outline,
     Startup,
+    RecAutoSave,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,15 +70,38 @@ enum Ctl {
     Swatch(usize),
     Width,
     Link,
+    OpenFolder,
 }
 
 enum Kind {
     Title(&'static str),
     Section(&'static str),
-    Card { title: &'static str, desc: &'static str, ctl: Ctl, ctl_rect: Rect, top: bool, bottom: bool },
-    Swatches { label: &'static str, rects: Vec<Rect>, bottom: bool },
-    Width { label: &'static str, track: Rect },
-    About { link: Rect },
+    Card {
+        title: &'static str,
+        desc: &'static str,
+        ctl: Ctl,
+        ctl_rect: Rect,
+        top: bool,
+        bottom: bool,
+    },
+    Swatches {
+        label: &'static str,
+        rects: Vec<Rect>,
+        bottom: bool,
+    },
+    Width {
+        label: &'static str,
+        track: Rect,
+    },
+    /// Where recordings are saved, with an "Open folder" button.
+    Folder {
+        label: &'static str,
+        path: String,
+        button: Rect,
+    },
+    About {
+        link: Rect,
+    },
 }
 
 struct Elem {
@@ -104,6 +129,7 @@ fn key_value(s: &Settings, k: Key) -> bool {
     match k {
         Key::HkWin => s.hotkey_win_shift_s,
         Key::HkPrt => s.hotkey_print_screen,
+        Key::HkRec => s.hotkey_record,
         Key::AutoCopy => s.auto_copy,
         Key::AutoSave => s.auto_save,
         Key::AskSave => s.ask_save,
@@ -111,6 +137,7 @@ fn key_value(s: &Settings, k: Key) -> bool {
         Key::Toast => s.show_toast,
         Key::Outline => s.outline,
         Key::Startup => s.start_with_windows,
+        Key::RecAutoSave => s.record_auto_save,
     }
 }
 
@@ -119,6 +146,7 @@ fn flip(k: Key) {
         let v = match k {
             Key::HkWin => &mut s.hotkey_win_shift_s,
             Key::HkPrt => &mut s.hotkey_print_screen,
+            Key::HkRec => &mut s.hotkey_record,
             Key::AutoCopy => &mut s.auto_copy,
             Key::AutoSave => &mut s.auto_save,
             Key::AskSave => &mut s.ask_save,
@@ -126,6 +154,7 @@ fn flip(k: Key) {
             Key::Toast => &mut s.show_toast,
             Key::Outline => &mut s.outline,
             Key::Startup => &mut s.start_with_windows,
+            Key::RecAutoSave => &mut s.record_auto_save,
         };
         *v = !*v;
     });
@@ -313,6 +342,8 @@ impl SettingsWindow {
         self.push_section(x, &mut y, w, s.sec_shortcuts);
         self.push_card(x, &mut y, w, (s.hk_win, s.hk_win_desc), Ctl::Toggle(Key::HkWin), single);
         self.push_card(x, &mut y, w, (s.hk_prt, s.hk_prt_desc), Ctl::Toggle(Key::HkPrt), single);
+        let rs = kirie_record::strings::s();
+        self.push_card(x, &mut y, w, (rs.hk_record, rs.hk_record_desc), Ctl::Toggle(Key::HkRec), single);
 
         self.push_section(x, &mut y, w, s.sec_snipping);
         self.push_card(x, &mut y, w, (s.auto_copy, s.auto_copy_desc), Ctl::Toggle(Key::AutoCopy), single);
@@ -344,6 +375,21 @@ impl SettingsWindow {
             let track = Rect::new(r.right() - dp(64.0, d) - tw, r.y + (h - dp(24.0, d)) / 2, tw, dp(24.0, d));
             self.hits.push((track.inflate(dp(4.0, d)), Ctl::Width));
             self.elems.push(Elem { rect: r, kind: Kind::Width { label: s.outline_width, track } });
+            y += h + dp(4.0, d);
+        }
+
+        self.push_section(x, &mut y, w, rs.sec_record);
+        let auto = st.record_auto_save;
+        self.push_card(x, &mut y, w, (rs.auto_save, ""), Ctl::Toggle(Key::RecAutoSave), (true, !auto));
+        if auto {
+            let h = dp(64.0, d);
+            let r = Rect::new(x, y, w, h);
+            let (bw, _) = self.text.measure(rs.open_folder, dp(14.0, d), NORMAL);
+            let bw = bw + dp(24.0, d);
+            let button = Rect::new(r.right() - dp(16.0, d) - bw, r.y + (h - dp(32.0, d)) / 2, bw, dp(32.0, d));
+            self.hits.push((button, Ctl::OpenFolder));
+            let path = kirie_record::recordings_path().display().to_string();
+            self.elems.push(Elem { rect: r, kind: Kind::Folder { label: rs.saved_in, path, button } });
             y += h + dp(4.0, d);
         }
 
@@ -427,6 +473,7 @@ impl SettingsWindow {
                     ShellExecuteW(hwnd, op.as_ptr(), url.as_ptr(), null(), null(), SW_SHOWNORMAL);
                 }
             }
+            Ctl::OpenFolder => defer(|| kirie_record::open_folder(&kirie_record::recordings_dir())),
             Ctl::Width => {}
         }
         invalidate(hwnd);
@@ -575,6 +622,19 @@ impl SettingsWindow {
                     slider(c, tr, (v - 1) as f32 / 9.0, &pal, d);
                     let vr = Rect::new(tr.right() + dp(8.0, d), r.y, dp(40.0, d), r.h);
                     self.text.draw(c, &format!("{v} px"), vr, dp(14.0, d), NORMAL, pal.text_secondary, Align::Left);
+                }
+                Kind::Folder { label, path, button } => {
+                    self.draw_card_bg(c, r, false, true, false);
+                    let br = button.offset(0, -self.scroll);
+                    let tx = r.x + pad + dp(16.0, d);
+                    let tw = (br.x - tx - pad).max(0);
+                    let lh = dp(20.0, d);
+                    let ty = r.y + (r.h - 2 * lh) / 2;
+                    self.text.draw(c, label, Rect::new(tx, ty, tw, lh), dp(14.0, d), NORMAL, pal.text, Align::Left);
+                    let pr = Rect::new(tx, ty + lh, tw, lh);
+                    self.text.draw(c, path, pr, dp(12.0, d), NORMAL, pal.text_secondary, Align::Left);
+                    let hover = self.hover == Some(Ctl::OpenFolder);
+                    standard_button(c, &mut self.text, br, kirie_record::strings::s().open_folder, &pal, hover, d);
                 }
                 Kind::About { link } => {
                     self.draw_card_bg(c, r, true, true, false);

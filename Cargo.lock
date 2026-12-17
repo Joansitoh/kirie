@@ -138,6 +138,7 @@ dependencies = [
  "kirie-core",
  "kirie-editor",
  "kirie-overlay",
+ "kirie-record",
  "windows-sys 0.59.0",
 ]
 
@@ -177,6 +178,16 @@ version = "0.1.0"
 dependencies = [
  "kirie-capture",
  "kirie-core",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "kirie-record"
+version = "0.1.0"
+dependencies = [
+ "kirie-capture",
+ "kirie-core",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

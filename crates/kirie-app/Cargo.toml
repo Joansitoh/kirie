@@ -18,6 +18,7 @@ kirie-core.workspace = true
 kirie-capture.workspace = true
 kirie-overlay.workspace = true
 kirie-editor.workspace = true
+kirie-record.workspace = true
 windows-sys.workspace = true
 
 [build-dependencies]

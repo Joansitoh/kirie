@@ -1,0 +1,18 @@
+[package]
+name = "kirie-record"
+description = "Screen recording for Kirie: region capture, H.264/MP4 encoding and the recording controls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kirie-core.workspace = true
+kirie-capture.workspace = true
+windows-sys.workspace = true
+windows.workspace = true
+
+[lints]
+workspace = true
