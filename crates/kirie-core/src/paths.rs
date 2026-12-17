@@ -8,7 +8,9 @@ use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots, SHGetKnownFolderPath, KF_FLAG_CREATE};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_Pictures, FOLDERID_Screenshots, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_CREATE,
+};
 
 use crate::win::from_wide_ptr;
 
@@ -29,6 +31,19 @@ pub fn screenshots_dir() -> PathBuf {
     let dir = known_folder(&FOLDERID_Screenshots)
         .or_else(|| known_folder(&FOLDERID_Pictures).map(|p| p.join("Screenshots")))
         .unwrap_or_else(|| std::env::temp_dir().join("Screenshots"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// `Videos\Screen Recordings` (`Videos\Grabaciones de pantalla` in Spanish), without creating it
+/// (for display). The folder name follows the current UI language.
+pub fn recordings_path() -> PathBuf {
+    known_folder(&FOLDERID_Videos).unwrap_or_else(std::env::temp_dir).join(crate::i18n::t().recordings_folder)
+}
+
+/// Same folder as [`recordings_path`], created on demand.
+pub fn recordings_dir() -> PathBuf {
+    let dir = recordings_path();
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
