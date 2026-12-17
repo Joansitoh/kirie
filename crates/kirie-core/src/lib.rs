@@ -1,0 +1,27 @@
+//! Shared building blocks for Kirie.
+//!
+//! * [`raster`]: anti-aliased software rasterizer over premultiplied BGRA pixels.
+//! * [`text`]: GDI-backed glyph rendering into the rasterizer.
+//! * [`icons`]: Kirie's own vector icon set and logo.
+//! * [`theme`], [`i18n`], [`settings`]: look, language and persisted preferences.
+//! * [`win`], [`clipboard`], [`encode`], [`paths`]: Win32 plumbing.
+
+pub mod clipboard;
+pub mod encode;
+pub mod icons;
+pub mod image;
+pub mod i18n;
+pub mod paths;
+pub mod raster;
+pub mod settings;
+pub mod text;
+pub mod theme;
+pub mod ui;
+pub mod win;
+
+pub use image::Image;
+pub use raster::{Canvas, Color, Rect};
+pub use settings::{Settings, SnipMode};
+
+/// Version string of the workspace.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

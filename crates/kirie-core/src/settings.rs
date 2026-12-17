@@ -1,0 +1,283 @@
+//! Persistent settings stored as a small INI-like file in `%APPDATA%\Kirie\settings.ini`.
+
+use std::path::PathBuf;
+
+use crate::i18n::LangSetting;
+use crate::raster::Color;
+use crate::theme::ThemeMode;
+
+/// How a snip is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnipMode {
+    Rect,
+    Window,
+    Full,
+    Freeform,
+}
+
+impl SnipMode {
+    pub const ALL: [SnipMode; 4] = [SnipMode::Rect, SnipMode::Window, SnipMode::Full, SnipMode::Freeform];
+
+    fn key(self) -> &'static str {
+        match self {
+            SnipMode::Rect => "rect",
+            SnipMode::Window => "window",
+            SnipMode::Full => "full",
+            SnipMode::Freeform => "freeform",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        SnipMode::ALL.into_iter().find(|m| m.key() == s)
+    }
+}
+
+/// Valid delays (seconds), in the order shown in menus.
+pub const DELAYS: [u32; 4] = [0, 3, 5, 10];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub hotkey_win_shift_s: bool,
+    pub hotkey_print_screen: bool,
+    pub auto_copy: bool,
+    pub auto_save: bool,
+    pub ask_save: bool,
+    pub multiple_windows: bool,
+    pub outline: bool,
+    pub outline_color: Color,
+    pub outline_width: u32,
+    pub show_toast: bool,
+    pub theme: ThemeMode,
+    pub language: LangSetting,
+    pub start_with_windows: bool,
+    pub mode: SnipMode,
+    pub delay: u32,
+    pub pen_color: Color,
+    pub pen_size: u32,
+    pub highlighter_color: Color,
+    pub highlighter_size: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            hotkey_win_shift_s: true,
+            hotkey_print_screen: false,
+            auto_copy: true,
+            auto_save: true,
+            ask_save: true,
+            multiple_windows: false,
+            outline: false,
+            outline_color: Color::hex(0xE81224),
+            outline_width: 2,
+            show_toast: true,
+            theme: ThemeMode::System,
+            language: LangSetting::System,
+            start_with_windows: false,
+            mode: SnipMode::Rect,
+            delay: 0,
+            pen_color: Color::hex(0x000000),
+            pen_size: 4,
+            highlighter_color: Color::hex(0xFFE600),
+            highlighter_size: 16,
+        }
+    }
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn b(v: bool) -> &'static str {
+    if v {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+impl Settings {
+    /// `%APPDATA%\Kirie`.
+    pub fn dir() -> PathBuf {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        base.join("Kirie")
+    }
+
+    pub fn path() -> PathBuf {
+        Self::dir().join("settings.ini")
+    }
+
+    pub fn load() -> Settings {
+        match std::fs::read_to_string(Self::path()) {
+            Ok(text) => Self::parse(&text),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "hotkey_win_shift_s" => s.hotkey_win_shift_s = parse_bool(v).unwrap_or(s.hotkey_win_shift_s),
+                "hotkey_print_screen" => s.hotkey_print_screen = parse_bool(v).unwrap_or(s.hotkey_print_screen),
+                "auto_copy" => s.auto_copy = parse_bool(v).unwrap_or(s.auto_copy),
+                "auto_save" => s.auto_save = parse_bool(v).unwrap_or(s.auto_save),
+                "ask_save" => s.ask_save = parse_bool(v).unwrap_or(s.ask_save),
+                "multiple_windows" => s.multiple_windows = parse_bool(v).unwrap_or(s.multiple_windows),
+                "outline" => s.outline = parse_bool(v).unwrap_or(s.outline),
+                "outline_color" => s.outline_color = Color::parse_hex(v).unwrap_or(s.outline_color),
+                "outline_width" => {
+                    s.outline_width = v.parse::<u32>().map(|w| w.clamp(1, 16)).unwrap_or(s.outline_width)
+                }
+                "show_toast" => s.show_toast = parse_bool(v).unwrap_or(s.show_toast),
+                "theme" => {
+                    s.theme = match v {
+                        "light" => ThemeMode::Light,
+                        "dark" => ThemeMode::Dark,
+                        _ => ThemeMode::System,
+                    }
+                }
+                "language" => {
+                    s.language = match v {
+                        "es" => LangSetting::Es,
+                        "en" => LangSetting::En,
+                        _ => LangSetting::System,
+                    }
+                }
+                "start_with_windows" => s.start_with_windows = parse_bool(v).unwrap_or(s.start_with_windows),
+                "mode" => s.mode = SnipMode::parse(v).unwrap_or(s.mode),
+                "delay" => {
+                    s.delay = v.parse::<u32>().ok().filter(|d| DELAYS.contains(d)).unwrap_or(s.delay)
+                }
+                "pen_color" => s.pen_color = Color::parse_hex(v).unwrap_or(s.pen_color),
+                "pen_size" => s.pen_size = v.parse::<u32>().map(|w| w.clamp(1, 48)).unwrap_or(s.pen_size),
+                "highlighter_color" => {
+                    s.highlighter_color = Color::parse_hex(v).unwrap_or(s.highlighter_color)
+                }
+                "highlighter_size" => {
+                    s.highlighter_size = v.parse::<u32>().map(|w| w.clamp(2, 64)).unwrap_or(s.highlighter_size)
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn serialize(&self) -> String {
+        let theme = match self.theme {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        };
+        let lang = match self.language {
+            LangSetting::System => "system",
+            LangSetting::Es => "es",
+            LangSetting::En => "en",
+        };
+        let mut o = String::from("# Kirie settings\n[kirie]\n");
+        let mut kv = |k: &str, v: &str| {
+            o.push_str(k);
+            o.push('=');
+            o.push_str(v);
+            o.push('\n');
+        };
+        kv("hotkey_win_shift_s", b(self.hotkey_win_shift_s));
+        kv("hotkey_print_screen", b(self.hotkey_print_screen));
+        kv("auto_copy", b(self.auto_copy));
+        kv("auto_save", b(self.auto_save));
+        kv("ask_save", b(self.ask_save));
+        kv("multiple_windows", b(self.multiple_windows));
+        kv("outline", b(self.outline));
+        kv("outline_color", &self.outline_color.to_hex_string());
+        kv("outline_width", &self.outline_width.to_string());
+        kv("show_toast", b(self.show_toast));
+        kv("theme", theme);
+        kv("language", lang);
+        kv("start_with_windows", b(self.start_with_windows));
+        kv("mode", self.mode.key());
+        kv("delay", &self.delay.to_string());
+        kv("pen_color", &self.pen_color.to_hex_string());
+        kv("pen_size", &self.pen_size.to_string());
+        kv("highlighter_color", &self.highlighter_color.to_hex_string());
+        kv("highlighter_size", &self.highlighter_size.to_string());
+        o
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(Self::dir())?;
+        std::fs::write(Self::path(), self.serialize())
+    }
+}
+
+// --- Process-wide store (UI thread) --------------------------------------------------------
+
+thread_local! {
+    static CURRENT: std::cell::RefCell<Settings> = std::cell::RefCell::new(Settings::default());
+    static ON_CHANGE: std::cell::Cell<Option<fn(&Settings, &Settings)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Installs the settings loaded at startup.
+pub fn init(s: Settings) {
+    CURRENT.with(|c| *c.borrow_mut() = s);
+}
+
+/// Snapshot of the current settings.
+pub fn current() -> Settings {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Called after every effective change with `(old, new)`.
+pub fn set_on_change(cb: fn(&Settings, &Settings)) {
+    ON_CHANGE.with(|c| c.set(Some(cb)));
+}
+
+/// Mutates, persists and broadcasts the settings.
+pub fn update(f: impl FnOnce(&mut Settings)) {
+    let (old, new) = CURRENT.with(|c| {
+        let old = c.borrow().clone();
+        f(&mut *c.borrow_mut());
+        let new = c.borrow().clone();
+        (old, new)
+    });
+    if old != new {
+        let _ = new.save();
+        if let Some(cb) = ON_CHANGE.with(|c| c.get()) {
+            cb(&old, &new);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let mut s = Settings::default();
+        s.auto_save = false;
+        s.mode = SnipMode::Freeform;
+        s.delay = 5;
+        s.theme = ThemeMode::Dark;
+        s.language = LangSetting::En;
+        s.outline_color = Color::hex(0x123456);
+        assert_eq!(Settings::parse(&s.serialize()), s);
+    }
+
+    #[test]
+    fn garbage_is_ignored() {
+        let s = Settings::parse("delay=7\nmode=banana\nnonsense\npen_size=999");
+        assert_eq!(s.delay, 0);
+        assert_eq!(s.mode, SnipMode::Rect);
+        assert_eq!(s.pen_size, 48);
+    }
+}

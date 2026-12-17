@@ -1,0 +1,493 @@
+//! The invisible host window: tray icon, global shortcuts, inter-process commands and the
+//! snip pipeline (overlay → outline → clipboard → auto-save → toast/editor).
+
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+
+use kirie_core::i18n::{set_lang, t};
+use kirie_core::icons::{self, Icon};
+use kirie_core::settings::{self, Settings};
+use kirie_core::theme::current_palette;
+use kirie_core::ui::{hicon_from_image, show_menu, MenuItem};
+use kirie_core::win::{
+    class_name, create_window, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
+    DWMWA_TRANSITIONS_FORCEDISABLED,
+};
+use kirie_core::{clipboard, encode, paths, Image, Rect, SnipMode};
+use kirie_overlay::{Options, Outcome};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetSystemMetrics,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterWindowMessageW, SendMessageW, SetTimer, ShowWindow, HICON,
+    IDC_ARROW, SM_CXSMICON, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
+    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW,
+    WS_OVERLAPPED,
+};
+
+use crate::{autostart, hotkey, toast};
+
+pub const WM_TRAY: u32 = WM_APP + 1;
+pub const WM_HOOK_SNIP: u32 = WM_APP + 2;
+const TIMER_DELAY: usize = 10;
+const TIMER_THEME: usize = 11;
+const COPYDATA_MAGIC: usize = 0x4B49_5249; // "KIRI"
+const HOST_CLASS: &str = "Kirie.Host";
+
+/// What the process was asked to do (command line or forwarded from a second instance).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Open,
+    Background,
+    Snip(Option<SnipMode>),
+    File(PathBuf),
+    Settings,
+}
+
+impl Command {
+    pub fn parse(args: &[String]) -> Command {
+        let Some(a) = args.first() else { return Command::Open };
+        let lower = a.to_ascii_lowercase();
+        let flag = lower.trim_start_matches(|c| c == '-' || c == '/');
+        match flag {
+            "background" | "tray" | "silent" => Command::Background,
+            "settings" => Command::Settings,
+            "open" => Command::Open,
+            "snip" => Command::Snip(None),
+            "snip=rect" => Command::Snip(Some(SnipMode::Rect)),
+            "snip=window" => Command::Snip(Some(SnipMode::Window)),
+            "snip=full" => Command::Snip(Some(SnipMode::Full)),
+            "snip=freeform" => Command::Snip(Some(SnipMode::Freeform)),
+            _ => Command::File(PathBuf::from(a)),
+        }
+    }
+
+    fn encode(&self) -> String {
+        match self {
+            Command::Open => "open".into(),
+            Command::Background => "background".into(),
+            Command::Settings => "settings".into(),
+            Command::Snip(None) => "snip".into(),
+            Command::Snip(Some(m)) => format!(
+                "snip={}",
+                match m {
+                    SnipMode::Rect => "rect",
+                    SnipMode::Window => "window",
+                    SnipMode::Full => "full",
+                    SnipMode::Freeform => "freeform",
+                }
+            ),
+            Command::File(p) => p.display().to_string(),
+        }
+    }
+}
+
+/// Where a snip request came from; decides where the result goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Shortcut,
+    Editor(isize),
+}
+
+thread_local! {
+    static HOST: Cell<HWND> = const { Cell::new(null_mut()) };
+    static SNIPPING: Cell<bool> = const { Cell::new(false) };
+    static PENDING: Cell<Option<(Source, Option<SnipMode>)>> = const { Cell::new(None) };
+}
+
+pub fn host() -> HWND {
+    HOST.with(|h| h.get())
+}
+
+/// Sends the command to an already running instance. Returns `true` on success.
+pub fn forward_to_running(cmd: &Command) -> bool {
+    let class = wide(&class_name::<Host>(HOST_CLASS));
+    unsafe {
+        let mut target = FindWindowW(class.as_ptr(), null());
+        for _ in 0..20 {
+            if !target.is_null() {
+                break;
+            }
+            windows_sys::Win32::System::Threading::Sleep(100);
+            target = FindWindowW(class.as_ptr(), null());
+        }
+        if target.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(target, &mut pid);
+        AllowSetForegroundWindow(pid);
+        let payload: Vec<u16> = cmd.encode().encode_utf16().collect();
+        let cds = COPYDATASTRUCT {
+            dwData: COPYDATA_MAGIC,
+            cbData: (payload.len() * 2) as u32,
+            lpData: payload.as_ptr() as *mut c_void,
+        };
+        SendMessageW(target, WM_COPYDATA, 0, &cds as *const COPYDATASTRUCT as LPARAM);
+    }
+    true
+}
+
+pub struct Host {
+    icon: HICON,
+    taskbar_created: u32,
+}
+
+fn app_icon(size: i32) -> HICON {
+    hicon_from_image(&icons::app_logo(size.max(16) as u32))
+}
+
+fn tray(hwnd: HWND, icon: HICON, add: bool) {
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = zeroed();
+        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        if add {
+            nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            nid.uCallbackMessage = WM_TRAY;
+            nid.hIcon = icon;
+            for (i, c) in "Kirie".encode_utf16().enumerate() {
+                nid.szTip[i] = c;
+            }
+            Shell_NotifyIconW(NIM_ADD, &nid);
+        } else {
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+    }
+}
+
+const MENU_NEW: u32 = 1;
+const MENU_OPEN: u32 = 2;
+const MENU_SETTINGS: u32 = 3;
+const MENU_QUIT: u32 = 4;
+
+fn tray_menu(hwnd: HWND) {
+    let s = t();
+    let items = vec![
+        MenuItem::new(MENU_NEW, s.tray_new.split('\t').next().unwrap_or(s.tray_new))
+            .icon(Icon::Scissors)
+            .shortcut(s.tray_new.split('\t').nth(1).unwrap_or("")),
+        MenuItem::new(MENU_OPEN, s.tray_open).icon(Icon::Picture),
+        MenuItem::new(MENU_SETTINGS, s.tray_settings).icon(Icon::Settings),
+        MenuItem::separator(),
+        MenuItem::new(MENU_QUIT, s.tray_quit).icon(Icon::Close),
+    ];
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut pt) };
+    let anchor = Rect::new(pt.x, pt.y, 1, 1);
+    match show_menu(hwnd, anchor, items, current_palette(), dpi_of(hwnd)) {
+        Some(MENU_NEW) => request_snip(Source::Shortcut, None, 0),
+        Some(MENU_OPEN) => open_main(),
+        Some(MENU_SETTINGS) => crate::settings_window::open(null_mut()),
+        Some(MENU_QUIT) => quit(),
+        _ => {}
+    }
+}
+
+/// Closes the host window (posted, so it never destroys a window from inside its own handler).
+pub fn quit() {
+    let h = host();
+    if !h.is_null() {
+        unsafe {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+impl WindowProc for Host {
+    fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_TRAY => {
+                match (lp & 0xFFFF) as u32 {
+                    WM_LBUTTONUP => open_main(),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
+                    _ => {}
+                }
+                Some(0)
+            }
+            WM_HOTKEY => {
+                if wp as i32 == hotkey::HOTKEY_ID_SNIP {
+                    request_snip(Source::Shortcut, None, 0);
+                }
+                Some(0)
+            }
+            WM_HOOK_SNIP => {
+                request_snip(Source::Shortcut, None, 0);
+                Some(0)
+            }
+            WM_TIMER => {
+                unsafe { KillTimer(hwnd, wp) };
+                if wp == TIMER_DELAY {
+                    if let Some((src, mode)) = PENDING.with(|p| p.take()) {
+                        run_snip(src, mode);
+                    }
+                } else if wp == TIMER_THEME {
+                    kirie_editor::refresh_all();
+                }
+                Some(0)
+            }
+            WM_SETTINGCHANGE => {
+                // Theme/accent changes arrive as "ImmersiveColorSet"; debounce the refresh.
+                unsafe { SetTimer(hwnd, TIMER_THEME, 300, None) };
+                Some(0)
+            }
+            WM_COPYDATA => {
+                let cds = lp as *const COPYDATASTRUCT;
+                if !cds.is_null() {
+                    let cds = unsafe { &*cds };
+                    if cds.dwData == COPYDATA_MAGIC && !cds.lpData.is_null() {
+                        let n = cds.cbData as usize / 2;
+                        let s = unsafe { std::slice::from_raw_parts(cds.lpData as *const u16, n) };
+                        let text = String::from_utf16_lossy(s);
+                        let cmd = Command::parse(&[text]);
+                        // Run after SendMessage returns so the sender is not blocked.
+                        PENDING_CMD.with(|c| *c.borrow_mut() = Some(cmd));
+                        unsafe { PostMessageW(hwnd, WM_RUN_CMD, 0, 0) };
+                    }
+                }
+                Some(1)
+            }
+            WM_RUN_CMD => {
+                if let Some(cmd) = PENDING_CMD.with(|c| c.take()) {
+                    execute(cmd);
+                }
+                Some(0)
+            }
+            WM_DESTROY => {
+                tray(hwnd, self.icon, false);
+                hotkey::shutdown(hwnd);
+                unsafe { PostQuitMessage(0) };
+                Some(0)
+            }
+            m if m == self.taskbar_created && m != 0 => {
+                tray(hwnd, self.icon, true);
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+}
+
+const WM_RUN_CMD: u32 = WM_APP + 3;
+
+thread_local! {
+    static PENDING_CMD: std::cell::RefCell<Option<Command>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Applies side effects of settings changes.
+fn on_settings_changed(old: &Settings, new: &Settings) {
+    if old.hotkey_win_shift_s != new.hotkey_win_shift_s || old.hotkey_print_screen != new.hotkey_print_screen {
+        hotkey::configure(host(), new.hotkey_win_shift_s, new.hotkey_print_screen);
+    }
+    if old.start_with_windows != new.start_with_windows {
+        autostart::set(new.start_with_windows);
+    }
+    if old.language != new.language {
+        set_lang(new.language.resolve());
+    }
+    if old.language != new.language || old.theme != new.theme {
+        kirie_editor::refresh_all();
+        crate::settings_window::refresh();
+    }
+}
+
+/// Creates the host window and runs the application until it quits.
+pub fn run(cmd: Command) -> i32 {
+    let small = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    let icon = app_icon(small * 2);
+    let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+    let hwnd = create_window(
+        &WindowSpec {
+            class: HOST_CLASS,
+            title: "Kirie",
+            style: WS_OVERLAPPED,
+            ex_style: WS_EX_TOOLWINDOW,
+            rect: Rect::new(0, 0, 0, 0),
+            parent: null_mut(),
+            cursor: IDC_ARROW,
+            icon,
+            class_style: 0,
+        },
+        Host { icon, taskbar_created },
+    );
+    if hwnd.is_null() {
+        return 1;
+    }
+    HOST.with(|h| h.set(hwnd));
+    tray(hwnd, icon, true);
+    let s = settings::current();
+    hotkey::configure(hwnd, s.hotkey_win_shift_s, s.hotkey_print_screen);
+    if s.start_with_windows {
+        // Keep the Run entry pointing at the current executable location.
+        autostart::set(true);
+    }
+    settings::set_on_change(on_settings_changed);
+    kirie_editor::set_callbacks(kirie_editor::Callbacks {
+        new_snip: |from| request_snip(Source::Editor(from as isize), None, settings::current().delay),
+        open_settings: crate::settings_window::open,
+    });
+    execute(cmd);
+    run_message_loop()
+}
+
+pub fn execute(cmd: Command) {
+    match cmd {
+        Command::Open => open_main(),
+        Command::Background => {}
+        Command::Settings => crate::settings_window::open(null_mut()),
+        Command::Snip(mode) => request_snip(Source::Shortcut, mode, 0),
+        Command::File(path) => match encode::load(&path) {
+            Ok(img) => {
+                kirie_editor::open(Some(img), Some(path));
+            }
+            Err(_) => kirie_core::win::error_box(null_mut(), "Kirie", t().open_failed),
+        },
+    }
+}
+
+/// Shows the most recent editor window, or opens an empty one.
+pub fn open_main() {
+    match kirie_editor::last_window() {
+        Some(h) => unsafe {
+            ShowWindow(h, SW_SHOW);
+            kirie_core::win::force_foreground(h);
+        },
+        None => {
+            kirie_editor::open(None, None);
+        }
+    }
+}
+
+/// Starts a snip now or after `delay` seconds.
+pub fn request_snip(source: Source, mode: Option<SnipMode>, delay: u32) {
+    if SNIPPING.with(|s| s.get()) {
+        return;
+    }
+    if delay > 0 {
+        if let Source::Editor(h) = source {
+            hide_for_capture(h as HWND);
+        }
+        PENDING.with(|p| p.set(Some((source, mode))));
+        unsafe { SetTimer(host(), TIMER_DELAY, delay * 1000, None) };
+        return;
+    }
+    run_snip(source, mode);
+}
+
+fn hide_for_capture(h: HWND) {
+    unsafe {
+        if IsWindow(h) != 0 && IsWindowVisible(h) != 0 {
+            dwm_set(h, DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+            ShowWindow(h, SW_HIDE);
+            DwmFlush();
+        }
+    }
+}
+
+fn restore_after_capture(h: HWND) {
+    unsafe {
+        if IsWindow(h) != 0 {
+            ShowWindow(h, SW_SHOW);
+            dwm_set(h, DWMWA_TRANSITIONS_FORCEDISABLED, 0);
+            kirie_core::win::force_foreground(h);
+        }
+    }
+}
+
+fn run_snip(source: Source, mode: Option<SnipMode>) {
+    SNIPPING.with(|s| s.set(true));
+    toast::hide();
+    let editor = match source {
+        Source::Editor(h) => Some(h as HWND),
+        Source::Shortcut => None,
+    };
+    if let Some(h) = editor {
+        hide_for_capture(h);
+    }
+    let s = settings::current();
+    let opts = Options {
+        mode: mode.unwrap_or(s.mode),
+        delay: s.delay,
+        palette: current_palette(),
+        show_delay: true,
+    };
+    let outcome = kirie_overlay::select(&opts);
+    SNIPPING.with(|s| s.set(false));
+    match outcome {
+        Outcome::Cancelled { mode } => {
+            settings::update(|s| s.mode = mode);
+            if let Some(h) = editor {
+                restore_after_capture(h);
+            }
+        }
+        Outcome::Delay { secs, mode } => {
+            settings::update(|s| {
+                s.mode = mode;
+                s.delay = secs;
+            });
+            PENDING.with(|p| p.set(Some((source, Some(mode)))));
+            unsafe { SetTimer(host(), TIMER_DELAY, secs * 1000, None) };
+        }
+        Outcome::Captured { image, mode, .. } => {
+            if mode != SnipMode::Full {
+                settings::update(|s| s.mode = mode);
+            }
+            deliver(image, editor);
+        }
+    }
+}
+
+/// Post-processing shared by every snip.
+fn deliver(image: Image, editor: Option<HWND>) {
+    let s = settings::current();
+    let image = if s.outline { image.with_border(s.outline_width, s.outline_color) } else { image };
+    if s.auto_copy {
+        clipboard::copy_image(host(), &image);
+    }
+    let saved = if s.auto_save { auto_save(&image) } else { None };
+    match editor {
+        Some(h) if !s.multiple_windows => {
+            restore_after_capture(h);
+            kirie_editor::show_image(h, image, saved);
+        }
+        Some(h) => {
+            restore_after_capture(h);
+            kirie_editor::open(Some(image), saved);
+        }
+        None => {
+            if s.show_toast {
+                toast::show(image, saved, s.auto_copy, open_from_toast);
+            }
+        }
+    }
+}
+
+fn open_from_toast(image: Image, path: Option<PathBuf>) {
+    let s = settings::current();
+    match kirie_editor::last_window() {
+        Some(h) if !s.multiple_windows => {
+            kirie_editor::show_image(h, image, path);
+            unsafe { ShowWindow(h, SW_SHOW) };
+            kirie_core::win::force_foreground(h);
+        }
+        _ => {
+            kirie_editor::open(Some(image), path);
+        }
+    }
+}
+
+fn auto_save(image: &Image) -> Option<PathBuf> {
+    let dir = paths::screenshots_dir();
+    let stem = paths::timestamp_name(t().file_prefix);
+    let path = paths::unique_path(&dir, &stem, "png");
+    encode::save(image, &path).ok().map(|_| path)
+}

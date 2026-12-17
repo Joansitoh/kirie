@@ -1,0 +1,19 @@
+[package]
+name = "kirie-core"
+description = "Shared foundation for Kirie: images, software rasterizer, text, theme, i18n, settings and Win32 helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+windows-sys.workspace = true
+png.workspace = true
+jpeg-encoder.workspace = true
+jpeg-decoder.workspace = true
+gif.workspace = true
+
+[lints]
+workspace = true

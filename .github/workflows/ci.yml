@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Produce formatting patch
+        if: failure()
+        run: |
+          cargo fmt --all
+          git diff > fmt.patch
+      - name: Upload formatting patch
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmt-patch
+          path: fmt.patch
+
+  build:
+    name: clippy, test & build (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Build (release)
+        run: cargo build --release --workspace
+      - name: Binary size
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/kirie.exe
+          "kirie.exe: {0:N0} bytes ({1:N2} MiB)" -f $exe.Length, ($exe.Length / 1MB) | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+      - name: Upload kirie.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: kirie-${{ github.sha }}
+          path: target/release/kirie.exe
+          if-no-files-found: error
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock

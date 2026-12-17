@@ -1,0 +1,87 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kirie-core",
+    "crates/kirie-capture",
+    "crates/kirie-overlay",
+    "crates/kirie-editor",
+    "crates/kirie-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Joansitoh"]
+repository = "https://github.com/Joansitoh/kirie"
+rust-version = "1.80"
+
+[workspace.dependencies]
+kirie-core = { path = "crates/kirie-core" }
+kirie-capture = { path = "crates/kirie-capture" }
+kirie-overlay = { path = "crates/kirie-overlay" }
+kirie-editor = { path = "crates/kirie-editor" }
+
+png = "0.17"
+jpeg-encoder = "0.6"
+jpeg-decoder = { version = "0.3", default-features = false }
+gif = "0.13"
+embed-resource = "2.5"
+
+[workspace.dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "allow"
+
+[workspace.lints.clippy]
+missing_safety_doc = "allow"
+too_many_arguments = "allow"
+unnecessary_cast = "allow"
+not_unsafe_ptr_arg_deref = "allow"
+field_reassign_with_default = "allow"
+needless_range_loop = "allow"
+collapsible_if = "allow"
+collapsible_else_if = "allow"
+new_without_default = "allow"
+type_complexity = "allow"
+manual_range_contains = "allow"
+single_match = "allow"
+large_enum_variant = "allow"
+comparison_chain = "allow"
+upper_case_acronyms = "allow"
+missing_transmute_annotations = "allow"
+manual_div_ceil = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+incremental = false
+
+[profile.dev]
+panic = "abort"

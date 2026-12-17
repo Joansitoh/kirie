@@ -1,0 +1,16 @@
+[package]
+name = "kirie-capture"
+description = "Screen, monitor and window capture for Kirie"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kirie-core.workspace = true
+windows-sys.workspace = true
+
+[lints]
+workspace = true

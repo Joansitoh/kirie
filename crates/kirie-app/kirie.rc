@@ -1,0 +1,30 @@
+#include <winver.h>
+
+1 ICON "../../assets/kirie.ico"
+1 24 "kirie.exe.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Joansitoh\0"
+      VALUE "FileDescription", "Kirie - snipping tool\0"
+      VALUE "FileVersion", "0.1.0\0"
+      VALUE "InternalName", "kirie\0"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Joansitoh. MIT License.\0"
+      VALUE "OriginalFilename", "kirie.exe\0"
+      VALUE "ProductName", "Kirie\0"
+      VALUE "ProductVersion", "0.1.0\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
