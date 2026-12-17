@@ -19,7 +19,9 @@ use std::ptr::null_mut;
 
 use kirie_core::Image;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, PostMessageW, ShowWindow, HICON, SW_RESTORE, SW_SHOW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IsIconic, IsWindow, PostMessageW, ShowWindow, HICON, SW_RESTORE, SW_SHOW,
+};
 
 /// Hooks the editor uses to talk back to the application.
 #[derive(Clone, Copy)]
