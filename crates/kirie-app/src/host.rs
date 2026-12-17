@@ -13,6 +13,7 @@ use kirie_core::settings::{self, Settings};
 use kirie_core::theme::current_palette;
 use kirie_core::ui::{hicon_from_image, show_menu, MenuItem};
 use kirie_core::win::{
+    defer,
     class_name, create_window, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
@@ -206,27 +207,27 @@ impl WindowProc for Host {
         match msg {
             WM_TRAY => {
                 match (lp & 0xFFFF) as u32 {
-                    WM_LBUTTONUP => open_main(),
-                    WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
+                    WM_LBUTTONUP => defer(open_main),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => defer(move || tray_menu(hwnd)),
                     _ => {}
                 }
                 Some(0)
             }
             WM_HOTKEY => {
                 if wp as i32 == hotkey::HOTKEY_ID_SNIP {
-                    request_snip(Source::Shortcut, None, 0);
+                    defer(|| request_snip(Source::Shortcut, None, 0));
                 }
                 Some(0)
             }
             WM_HOOK_SNIP => {
-                request_snip(Source::Shortcut, None, 0);
+                defer(|| request_snip(Source::Shortcut, None, 0));
                 Some(0)
             }
             WM_TIMER => {
                 unsafe { KillTimer(hwnd, wp) };
                 if wp == TIMER_DELAY {
                     if let Some((src, mode)) = PENDING.with(|p| p.take()) {
-                        run_snip(src, mode);
+                        defer(move || run_snip(src, mode));
                     }
                 } else if wp == TIMER_THEME {
                     kirie_editor::refresh_all();
@@ -256,7 +257,7 @@ impl WindowProc for Host {
             }
             WM_RUN_CMD => {
                 if let Some(cmd) = PENDING_CMD.with(|c| c.take()) {
-                    execute(cmd);
+                    defer(move || execute(cmd));
                 }
                 Some(0)
             }
@@ -330,7 +331,10 @@ pub fn run(cmd: Command) -> i32 {
     }
     settings::set_on_change(on_settings_changed);
     kirie_editor::set_callbacks(kirie_editor::Callbacks {
-        new_snip: |from| request_snip(Source::Editor(from as isize), None, settings::current().delay),
+        new_snip: |from| {
+            let src = Source::Editor(from as isize);
+            defer(move || request_snip(src, None, settings::current().delay))
+        },
         open_settings: crate::settings_window::open,
     });
     execute(cmd);

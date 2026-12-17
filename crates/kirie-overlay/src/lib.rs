@@ -119,6 +119,7 @@ struct Overlay {
     cur_arrow: HCURSOR,
     result: Rc<RefCell<Option<Outcome>>>,
     done: Rc<Cell<bool>>,
+    menu_request: Rc<Cell<bool>>,
 }
 
 /// Captures the screen and lets the user choose what to keep.
@@ -144,6 +145,7 @@ pub fn select(opts: &Options) -> Outcome {
 
     let result = Rc::new(RefCell::new(None));
     let done = Rc::new(Cell::new(false));
+    let menu_request = Rc::new(Cell::new(false));
     let origin = (vs.x, vs.y);
     let windows =
         windows.into_iter().map(|w| WindowInfo { hwnd: w.hwnd, rect: w.rect.offset(-origin.0, -origin.1) }).collect();
@@ -173,6 +175,7 @@ pub fn select(opts: &Options) -> Outcome {
         cur_arrow: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
         result: result.clone(),
         done: done.clone(),
+        menu_request: menu_request.clone(),
     };
     ov.layout_toolbar(mon_rect.offset(-origin.0, -origin.1), opts.show_delay);
     ov.render_toolbar();
@@ -211,6 +214,16 @@ pub fn select(opts: &Options) -> Outcome {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if menu_request.replace(false) {
+                let args = kirie_core::win::handler::<Overlay>(hwnd).map(|o| (o.delay_menu_args(), o.pal, o.dpi));
+                if let Some(((anchor, items), pal, dpi)) = args {
+                    let chosen = show_menu(hwnd, anchor, items, pal, dpi);
+                    force_foreground(hwnd);
+                    if let (Some(id), Some(o)) = (chosen, kirie_core::win::handler::<Overlay>(hwnd)) {
+                        o.delay_chosen(hwnd, id);
+                    }
+                }
+            }
         }
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
@@ -503,28 +516,33 @@ impl Overlay {
                 self.invalidate_all(hwnd);
             }
             Btn::Delay => {
-                let anchor = self
-                    .buttons
-                    .iter()
-                    .find(|(x, _)| *x == Btn::Delay)
-                    .map(|(_, r)| self.screen_rect(*r))
-                    .unwrap_or_default();
-                let items =
-                    DELAYS.iter().map(|&d| MenuItem::new(d + 1, delay_label(d)).checked(d == self.delay)).collect();
+                // The menu runs from `select`'s loop, outside this window procedure.
                 self.tip = None;
-                let chosen = show_menu(hwnd, anchor, items, self.pal, self.dpi);
-                force_foreground(hwnd);
-                if let Some(id) = chosen {
-                    let secs = id - 1;
-                    if secs == 0 {
-                        self.delay = 0;
-                        self.render_toolbar();
-                        self.invalidate(hwnd, self.tb_rect);
-                    } else {
-                        self.finish(hwnd, Outcome::Delay { secs, mode: self.mode });
-                    }
-                }
+                self.menu_request.set(true);
+                unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
             }
+        }
+    }
+
+    fn delay_menu_args(&self) -> (Rect, Vec<MenuItem>) {
+        let anchor = self
+            .buttons
+            .iter()
+            .find(|(x, _)| *x == Btn::Delay)
+            .map(|(_, r)| self.screen_rect(*r))
+            .unwrap_or_default();
+        let items = DELAYS.iter().map(|&d| MenuItem::new(d + 1, delay_label(d)).checked(d == self.delay)).collect();
+        (anchor, items)
+    }
+
+    fn delay_chosen(&mut self, hwnd: HWND, id: u32) {
+        let secs = id - 1;
+        if secs == 0 {
+            self.delay = 0;
+            self.render_toolbar();
+            self.invalidate(hwnd, self.tb_rect);
+        } else {
+            self.finish(hwnd, Outcome::Delay { secs, mode: self.mode });
         }
     }
 

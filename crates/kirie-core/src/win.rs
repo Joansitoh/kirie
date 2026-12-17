@@ -211,11 +211,36 @@ pub fn create_window<T: WindowProc>(spec: &WindowSpec<'_>, state: T) -> HWND {
     }
 }
 
+thread_local! {
+    static DEFERRED: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(std::collections::VecDeque::new());
+}
+
+/// Queues work to run from the top-level message loop, outside of any window procedure.
+///
+/// Anything that spins a nested modal loop (menus, dialogs, the snipping overlay) or that needs
+/// to reach another window's state is deferred this way, so a window procedure never re-enters
+/// itself while it holds `&mut self`.
+pub fn defer(f: impl FnOnce() + 'static) {
+    DEFERRED.with(|d| d.borrow_mut().push_back(Box::new(f)));
+}
+
+fn run_deferred() {
+    loop {
+        let job = DEFERRED.with(|d| d.borrow_mut().pop_front());
+        match job {
+            Some(f) => f(),
+            None => break,
+        }
+    }
+}
+
 /// Runs the thread's message loop until `WM_QUIT`.
 pub fn run_message_loop() -> i32 {
     unsafe {
         let mut msg: MSG = zeroed();
         loop {
+            run_deferred();
             let r = GetMessageW(&mut msg, null_mut(), 0, 0);
             if r == 0 || r == -1 {
                 break;
