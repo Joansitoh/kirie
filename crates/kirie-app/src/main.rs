@@ -5,7 +5,6 @@
 mod autostart;
 mod host;
 mod hotkey;
-mod settings_window;
 mod toast;
 
 use std::ptr::null;

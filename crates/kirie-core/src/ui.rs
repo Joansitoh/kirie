@@ -378,13 +378,26 @@ impl<C: PopupContent> WindowProc for PopupWin<C> {
 /// Shows `content` in a flyout anchored below (or above) the screen rectangle `anchor` and
 /// runs a modal loop until it closes. Returns the content so callers can read its result.
 pub fn run_popup<C: PopupContent>(owner: HWND, anchor: Rect, content: C, pal: Palette, dpi: u32) -> C {
+    run_popup_aligned(owner, anchor, content, pal, dpi, false)
+}
+
+/// [`run_popup`], with the flyout's right edge on the anchor's right edge when `right` is set
+/// (for buttons at the right end of a toolbar).
+pub fn run_popup_aligned<C: PopupContent>(
+    owner: HWND,
+    anchor: Rect,
+    content: C,
+    pal: Palette,
+    dpi: u32,
+    right: bool,
+) -> C {
     let cell = Rc::new(RefCell::new(Some(content)));
     let done = Rc::new(Cell::new(false));
     let mut text = TextRenderer::new();
     let (w, h) = cell.borrow_mut().as_mut().map(|c| c.measure(&mut text, dpi)).unwrap_or((100, 100));
     let (work, _) = monitor_of_point(anchor.x + anchor.w / 2, anchor.y + anchor.h / 2);
     let gap = dp(4.0, dpi);
-    let mut x = anchor.x;
+    let mut x = if right { anchor.right() - w } else { anchor.x };
     let mut y = anchor.bottom() + gap;
     if y + h > work.bottom() {
         y = anchor.y - gap - h;
@@ -672,4 +685,9 @@ impl PopupContent for Menu {
 /// Shows a menu below `anchor` (screen coordinates) and returns the chosen item id.
 pub fn show_menu(owner: HWND, anchor: Rect, items: Vec<MenuItem>, pal: Palette, dpi: u32) -> Option<u32> {
     run_popup(owner, anchor, Menu::new(items), pal, dpi).chosen
+}
+
+/// [`show_menu`] opening to the left: its right edge lines up with the anchor's.
+pub fn show_menu_right(owner: HWND, anchor: Rect, items: Vec<MenuItem>, pal: Palette, dpi: u32) -> Option<u32> {
+    run_popup_aligned(owner, anchor, Menu::new(items), pal, dpi, true).chosen
 }

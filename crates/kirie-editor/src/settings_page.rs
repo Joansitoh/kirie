@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Wired into the editor window by the coordinator.
 //! The settings page shown inside the editor window, laid out like the Windows 11 Snipping Tool
 //! settings: a back button and title, then sections of cards with toggles, expanders (folders,
 //! outline colour and thickness, theme and language radio lists) and an "About" block with links.

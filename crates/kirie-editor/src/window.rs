@@ -12,7 +12,7 @@ use kirie_core::raster::{over, Canvas, Color, Mask, Rect};
 use kirie_core::settings::{self, SnipMode, DELAYS};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
-use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, MenuItem};
+use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, show_menu_right, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point, rect_from_win,
     set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE,
@@ -31,11 +31,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsWindow, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
+    SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WS_OVERLAPPEDWINDOW,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::actions;
@@ -45,11 +45,14 @@ use crate::glyphs::{self, Glyph};
 use crate::guides::{Protractor, Ruler};
 use crate::ocr::{self, Outcome, WM_APP_OCR};
 use crate::redact;
+use crate::settings_page::{PageEvent, SettingsPage};
 use crate::strings;
 use crate::textsel::{covered, ordered, OcrText, RectF};
 
 pub const WM_APP_LOAD: u32 = WM_APP + 20;
 pub const WM_APP_REFRESH: u32 = WM_APP + 21;
+/// Switches the window to the settings page.
+pub const WM_APP_SETTINGS: u32 = WM_APP + 22;
 const TIMER_TIP: usize = 1;
 const TIMER_FLASH: usize = 2;
 /// `DWMWA_CAPTION_COLOR`: the standard caption takes the toolbar colour, as in the Snipping Tool.
@@ -243,6 +246,8 @@ pub struct Editor {
     subbar: Option<Rect>,
     /// The camera/video switch is on video: "New" starts a screen recording.
     video: bool,
+    /// The settings page, while it replaces the editor (toolbar and canvas).
+    page: Option<SettingsPage>,
     toolbar_h: i32,
     hover: Option<Cmd>,
     pressed: Option<Cmd>,
@@ -251,6 +256,7 @@ pub struct Editor {
     mouse: (i32, i32),
     force_close: bool,
     cursors: [HCURSOR; 8],
+    hand: HCURSOR,
 }
 
 // --- Public entry points -----------------------------------------------------------------------
@@ -296,6 +302,7 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         seps: Vec::new(),
         subbar: None,
         video: false,
+        page: None,
         toolbar_h: 48,
         hover: None,
         pressed: None,
@@ -315,6 +322,7 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
                 LoadCursorW(null_mut(), IDC_IBEAM),
             ]
         },
+        hand: unsafe { LoadCursorW(null_mut(), IDC_HAND) },
     };
     let hwnd = create_window(
         &WindowSpec {
@@ -539,6 +547,7 @@ impl Editor {
     // --- Document ------------------------------------------------------------------------------
 
     fn load(&mut self, hwnd: HWND, img: Image, path: Option<PathBuf>) {
+        self.page = None;
         self.doc = Some(Document::new(img));
         self.path = path;
         self.crop = None;
@@ -864,7 +873,20 @@ impl Editor {
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             let (w, h) = self.size;
-            if w > 0 && h > 0 {
+            if w > 0 && h > 0 && self.page.is_some() {
+                let mut buf = self.buf.take().unwrap_or_else(BackBuffer::new);
+                buf.ensure(w, h);
+                {
+                    let mut c = buf.canvas();
+                    let full = Rect::new(0, 0, w, h);
+                    c.set_rect(full, self.pal.window.premul());
+                    if let Some(page) = self.page.as_mut() {
+                        page.paint(&mut c, &mut self.text, full, &self.pal, self.dpi);
+                    }
+                }
+                buf.present(hdc, Rect::new(0, 0, w, h));
+                self.buf = Some(buf);
+            } else if w > 0 && h > 0 {
                 let mut buf = self.buf.take().unwrap_or_else(BackBuffer::new);
                 buf.ensure(w, h);
                 let area = self.canvas_rect();
@@ -2275,6 +2297,87 @@ impl Editor {
         invalidate(hwnd);
     }
 
+    // --- Settings page ----------------------------------------------------------------------
+
+    fn show_settings(&mut self, hwnd: HWND) {
+        if self.page.is_none() {
+            if self.crop.is_some() {
+                self.exit_crop(hwnd, false);
+            }
+            self.page = Some(SettingsPage::new());
+        }
+        self.hover = None;
+        self.pressed = None;
+        self.tip = None;
+        self.drag = Drag::None;
+        invalidate(hwnd);
+    }
+
+    fn page_event(&mut self, hwnd: HWND, ev: PageEvent) {
+        match ev {
+            PageEvent::None => {}
+            PageEvent::Redraw => invalidate(hwnd),
+            PageEvent::Back => {
+                self.page = None;
+                unsafe { ReleaseCapture() };
+                self.layout();
+                invalidate(hwnd);
+            }
+        }
+    }
+
+    /// Input while the settings page is shown. `None` lets the message take its usual path.
+    fn page_message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let (arrow, hand) = (self.cursors[0], self.hand);
+        let page = self.page.as_mut()?;
+        let ev = match msg {
+            WM_MOUSEMOVE => {
+                if !self.tracking {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe { TrackMouseEvent(&mut tme) };
+                    self.tracking = true;
+                }
+                let (x, y) = (x_lparam(lp), y_lparam(lp));
+                self.mouse = (x, y);
+                unsafe { SetCursor(if page.wants_hand_cursor(x, y) { hand } else { arrow }) };
+                page.mouse_move(x, y)
+            }
+            WM_MOUSELEAVE => {
+                self.tracking = false;
+                self.mouse = (-1000, -1000);
+                page.mouse_leave()
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                unsafe { SetCapture(hwnd) };
+                page.mouse_down(x_lparam(lp), y_lparam(lp))
+            }
+            WM_LBUTTONUP => {
+                unsafe { ReleaseCapture() };
+                page.mouse_up(hwnd, x_lparam(lp), y_lparam(lp))
+            }
+            WM_MOUSEWHEEL => page.wheel(wheel_delta(wp)),
+            WM_KEYDOWN | WM_SYSKEYDOWN => match page.key(wp as u32) {
+                // Unhandled keys (Alt+F4, ...) go on to the default processing.
+                PageEvent::None => return None,
+                ev => ev,
+            },
+            WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCLIENT => {
+                let (x, y) = self.mouse;
+                unsafe { SetCursor(if page.wants_hand_cursor(x, y) { hand } else { arrow }) };
+                return Some(1);
+            }
+            WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_KEYUP => return Some(0),
+            _ => return None,
+        };
+        self.page_event(hwnd, ev);
+        Some(0)
+    }
+
     fn apply_frame_colors(&self, hwnd: HWND) {
         set_dark_mode(hwnd, self.pal.dark);
         dwm_set(hwnd, DWMWA_CAPTION_COLOR, self.pal.window.colorref());
@@ -2290,7 +2393,16 @@ impl Editor {
 
 impl WindowProc for Editor {
     fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if self.page.is_some() {
+            if let Some(r) = self.page_message(hwnd, msg, wp, lp) {
+                return Some(r);
+            }
+        }
         match msg {
+            WM_APP_SETTINGS => {
+                self.show_settings(hwnd);
+                Some(0)
+            }
             WM_ERASEBKGND => Some(1),
             WM_PAINT => {
                 self.paint(hwnd);
@@ -2513,7 +2625,12 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
             ]
         }
     };
-    let Some(id) = show_menu(hwnd, anchor, items, pal, dpi) else { return };
+    let shown = if matches!(cmd, Cmd::More | Cmd::Zoom) {
+        show_menu_right(hwnd, anchor, items, pal, dpi)
+    } else {
+        show_menu(hwnd, anchor, items, pal, dpi)
+    };
+    let Some(id) = shown else { return };
     match cmd {
         Cmd::Mode => {
             if let Some(m) = SnipMode::ALL.get(id as usize - 1) {
@@ -2560,7 +2677,9 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
                 }
             }
             7 => print(hwnd),
-            _ => (crate::callbacks().open_settings)(hwnd),
+            _ => {
+                with_editor(hwnd, |e| e.show_settings(hwnd));
+            }
         },
     }
 }

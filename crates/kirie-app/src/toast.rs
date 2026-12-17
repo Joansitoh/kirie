@@ -14,7 +14,7 @@ use kirie_core::raster::polygon_mask;
 use kirie_core::settings;
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
-use kirie_core::ui::{button_bg, show_menu, standard_button, MenuItem};
+use kirie_core::ui::{button_bg, show_menu_right, standard_button, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dwm_set, rect_from_win, set_corners, set_dark_mode, x_lparam, y_lparam, BackBuffer,
     WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND, WM_MOUSELEAVE,
@@ -214,7 +214,7 @@ fn more_menu(hwnd: HWND, anchor: Rect, pal: Palette, dpi: u32) {
         MenuItem::separator(),
         MenuItem::new(2, settings_label).icon(Icon::Settings),
     ];
-    let chosen = show_menu(hwnd, anchor, items, pal, dpi);
+    let chosen = show_menu_right(hwnd, anchor, items, pal, dpi);
     match chosen {
         Some(1) => {
             settings::update(|s| s.show_toast = false);

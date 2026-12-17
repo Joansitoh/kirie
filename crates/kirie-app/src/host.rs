@@ -198,7 +198,7 @@ fn tray_menu(hwnd: HWND) {
         Some(MENU_NEW) => request_snip(Source::Shortcut, None, 0),
         Some(MENU_RECORD) => request_record(Source::Shortcut),
         Some(MENU_OPEN) => open_main(),
-        Some(MENU_SETTINGS) => crate::settings_window::open(null_mut()),
+        Some(MENU_SETTINGS) => kirie_editor::open_settings(),
         Some(MENU_QUIT) => quit(),
         _ => {}
     }
@@ -316,7 +316,6 @@ fn on_settings_changed(old: &Settings, new: &Settings) {
     }
     if old.language != new.language || old.theme != new.theme {
         kirie_editor::refresh_all();
-        crate::settings_window::refresh();
     }
 }
 
@@ -360,7 +359,6 @@ pub fn run(cmd: Command) -> i32 {
             let src = Source::Editor(from as isize);
             defer(move || request_record(src))
         },
-        open_settings: crate::settings_window::open,
     });
     execute(cmd);
     run_message_loop()
@@ -370,7 +368,7 @@ pub fn execute(cmd: Command) {
     match cmd {
         Command::Open => open_main(),
         Command::Background => {}
-        Command::Settings => crate::settings_window::open(null_mut()),
+        Command::Settings => kirie_editor::open_settings(),
         Command::Snip(mode) => request_snip(Source::Shortcut, mode, 0),
         Command::Record => request_record(Source::Shortcut),
         Command::File(path) => match encode::load(&path) {

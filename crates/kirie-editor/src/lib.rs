@@ -19,7 +19,7 @@ use std::ptr::null_mut;
 
 use kirie_core::Image;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, HICON};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, PostMessageW, ShowWindow, HICON, SW_RESTORE, SW_SHOW};
 
 /// Hooks the editor uses to talk back to the application.
 #[derive(Clone, Copy)]
@@ -27,13 +27,12 @@ pub struct Callbacks {
     pub new_snip: fn(HWND),
     /// "New" while the camera/video switch is on video.
     pub new_recording: fn(HWND),
-    pub open_settings: fn(HWND),
 }
 
 fn noop(_: HWND) {}
 
 thread_local! {
-    static CALLBACKS: Cell<Callbacks> = const { Cell::new(Callbacks { new_snip: noop, new_recording: noop, open_settings: noop }) };
+    static CALLBACKS: Cell<Callbacks> = const { Cell::new(Callbacks { new_snip: noop, new_recording: noop }) };
     static EDITORS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static LAST: Cell<HWND> = const { Cell::new(null_mut()) };
     static PENDING: RefCell<Vec<(HWND, Image, Option<PathBuf>)>> = const { RefCell::new(Vec::new()) };
@@ -113,6 +112,22 @@ pub fn last_window() -> Option<HWND> {
     } else {
         None
     }
+}
+
+/// Shows the settings page in the most recent editor window, or in a new empty one.
+pub fn open_settings() {
+    let h = match last_window() {
+        Some(h) => h,
+        None => open(None, None),
+    };
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+        PostMessageW(h, window::WM_APP_SETTINGS, 0, 0);
+    }
+    kirie_core::win::force_foreground(h);
 }
 
 /// Re-applies theme and language to every open editor.
