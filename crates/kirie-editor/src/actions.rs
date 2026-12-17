@@ -122,8 +122,8 @@ pub fn print(owner: HWND, img: &Image, title: &str) -> bool {
             };
             if StartDocW(hdc, &di) > 0 {
                 StartPage(hdc);
-                let (pw, ph) = (GetDeviceCaps(hdc, HORZRES) as f32, GetDeviceCaps(hdc, VERTRES) as f32);
-                let dpi = GetDeviceCaps(hdc, LOGPIXELSX).max(96) as f32;
+                let (pw, ph) = (GetDeviceCaps(hdc, HORZRES as i32) as f32, GetDeviceCaps(hdc, VERTRES as i32) as f32);
+                let dpi = GetDeviceCaps(hdc, LOGPIXELSX as i32).max(96) as f32;
                 let scale = dpi / 96.0;
                 let (mut w, mut h) = (img.width as f32 * scale, img.height as f32 * scale);
                 let fit = (pw / w).min(ph / h).min(1.0);

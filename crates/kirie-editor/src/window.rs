@@ -1416,7 +1416,9 @@ impl Editor {
             Cmd::CropApply => self.exit_crop(hwnd, true),
             Cmd::CropCancel => self.exit_crop(hwnd, false),
             Cmd::Copy => self.copy(hwnd),
-            Cmd::Save => defer(move || save_as(hwnd)),
+            Cmd::Save => defer(move || {
+                save_as(hwnd);
+            }),
             Cmd::Share => defer(move || share(hwnd)),
             Cmd::Mode | Cmd::Delay | Cmd::Guides | Cmd::Zoom | Cmd::More => {
                 if popup_recently_closed() {
@@ -1449,7 +1451,9 @@ impl Editor {
         match vk {
             0x4E => self.command(hwnd, Cmd::New),
             0x4F => defer(move || open_file(hwnd)),
-            0x53 if has_doc => defer(move || save_as(hwnd)),
+            0x53 if has_doc => defer(move || {
+                save_as(hwnd);
+            }),
             0x43 if has_doc => self.copy(hwnd),
             0x5A if has_doc => self.undo(hwnd, shift()),
             0x59 if has_doc => self.undo(hwnd, true),
