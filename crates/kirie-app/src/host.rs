@@ -1,5 +1,6 @@
 //! The invisible host window: tray icon, global shortcuts, inter-process commands and the
-//! snip pipeline (overlay → outline → clipboard → auto-save → toast/editor).
+//! snip pipeline (overlay → outline → clipboard → auto-save → toast/editor) and screen
+//! recordings (overlay → recording session → toast).
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -16,7 +17,7 @@ use kirie_core::win::{
     class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
-use kirie_core::{clipboard, encode, paths, Image, Rect, SnipMode};
+use kirie_core::{clipboard, encode, paths, Color, Image, Rect, SnipMode};
 use kirie_overlay::{Options, Outcome};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
@@ -35,6 +36,7 @@ use crate::{autostart, hotkey, toast};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const WM_HOOK_SNIP: u32 = WM_APP + 2;
+pub const WM_HOOK_RECORD: u32 = WM_APP + 4;
 const TIMER_DELAY: usize = 10;
 const TIMER_THEME: usize = 11;
 const COPYDATA_MAGIC: usize = 0x4B49_5249; // "KIRI"
@@ -46,6 +48,7 @@ pub enum Command {
     Open,
     Background,
     Snip(Option<SnipMode>),
+    Record,
     File(PathBuf),
     Settings,
 }
@@ -60,6 +63,7 @@ impl Command {
             "settings" => Command::Settings,
             "open" => Command::Open,
             "snip" => Command::Snip(None),
+            "record" => Command::Record,
             "snip=rect" => Command::Snip(Some(SnipMode::Rect)),
             "snip=window" => Command::Snip(Some(SnipMode::Window)),
             "snip=full" => Command::Snip(Some(SnipMode::Full)),
@@ -73,6 +77,7 @@ impl Command {
             Command::Open => "open".into(),
             Command::Background => "background".into(),
             Command::Settings => "settings".into(),
+            Command::Record => "record".into(),
             Command::Snip(None) => "snip".into(),
             Command::Snip(Some(m)) => format!(
                 "snip={}",
@@ -99,6 +104,8 @@ thread_local! {
     static HOST: Cell<HWND> = const { Cell::new(null_mut()) };
     static SNIPPING: Cell<bool> = const { Cell::new(false) };
     static PENDING: Cell<Option<(Source, Option<SnipMode>)>> = const { Cell::new(None) };
+    /// Editor hidden while a recording made from it runs.
+    static RECORD_EDITOR: Cell<Option<isize>> = const { Cell::new(None) };
 }
 
 pub fn host() -> HWND {
@@ -167,6 +174,8 @@ const MENU_NEW: u32 = 1;
 const MENU_OPEN: u32 = 2;
 const MENU_SETTINGS: u32 = 3;
 const MENU_QUIT: u32 = 4;
+const MENU_RECORD: u32 = 5;
+const RECORD_RED: Color = Color::hex(0xE81123);
 
 fn tray_menu(hwnd: HWND) {
     let s = t();
@@ -174,6 +183,9 @@ fn tray_menu(hwnd: HWND) {
         MenuItem::new(MENU_NEW, s.tray_new.split('\t').next().unwrap_or(s.tray_new))
             .icon(Icon::Scissors)
             .shortcut(s.tray_new.split('\t').nth(1).unwrap_or("")),
+        MenuItem::new(MENU_RECORD, kirie_record::strings::s().tray_record)
+            .swatch(RECORD_RED)
+            .shortcut(kirie_record::strings::s().tray_record_keys),
         MenuItem::new(MENU_OPEN, s.tray_open).icon(Icon::Picture),
         MenuItem::new(MENU_SETTINGS, s.tray_settings).icon(Icon::Settings),
         MenuItem::separator(),
@@ -184,6 +196,7 @@ fn tray_menu(hwnd: HWND) {
     let anchor = Rect::new(pt.x, pt.y, 1, 1);
     match show_menu(hwnd, anchor, items, current_palette(), dpi_of(hwnd)) {
         Some(MENU_NEW) => request_snip(Source::Shortcut, None, 0),
+        Some(MENU_RECORD) => request_record(Source::Shortcut),
         Some(MENU_OPEN) => open_main(),
         Some(MENU_SETTINGS) => crate::settings_window::open(null_mut()),
         Some(MENU_QUIT) => quit(),
@@ -215,6 +228,8 @@ impl WindowProc for Host {
             WM_HOTKEY => {
                 if wp as i32 == hotkey::HOTKEY_ID_SNIP {
                     defer(|| request_snip(Source::Shortcut, None, 0));
+                } else if wp as i32 == hotkey::HOTKEY_ID_RECORD {
+                    defer(|| request_record(Source::Shortcut));
                 }
                 Some(0)
             }
@@ -222,11 +237,15 @@ impl WindowProc for Host {
                 defer(|| request_snip(Source::Shortcut, None, 0));
                 Some(0)
             }
+            WM_HOOK_RECORD => {
+                defer(|| request_record(Source::Shortcut));
+                Some(0)
+            }
             WM_TIMER => {
                 unsafe { KillTimer(hwnd, wp) };
                 if wp == TIMER_DELAY {
                     if let Some((src, mode)) = PENDING.with(|p| p.take()) {
-                        defer(move || run_snip(src, mode));
+                        defer(move || run_snip(src, mode, false));
                     }
                 } else if wp == TIMER_THEME {
                     kirie_editor::refresh_all();
@@ -283,8 +302,11 @@ thread_local! {
 
 /// Applies side effects of settings changes.
 fn on_settings_changed(old: &Settings, new: &Settings) {
-    if old.hotkey_win_shift_s != new.hotkey_win_shift_s || old.hotkey_print_screen != new.hotkey_print_screen {
-        hotkey::configure(host(), new.hotkey_win_shift_s, new.hotkey_print_screen);
+    if old.hotkey_win_shift_s != new.hotkey_win_shift_s
+        || old.hotkey_print_screen != new.hotkey_print_screen
+        || old.hotkey_record != new.hotkey_record
+    {
+        hotkey::configure(host(), new.hotkey_win_shift_s, new.hotkey_print_screen, new.hotkey_record);
     }
     if old.start_with_windows != new.start_with_windows {
         autostart::set(new.start_with_windows);
@@ -323,7 +345,7 @@ pub fn run(cmd: Command) -> i32 {
     HOST.with(|h| h.set(hwnd));
     tray(hwnd, icon, true);
     let s = settings::current();
-    hotkey::configure(hwnd, s.hotkey_win_shift_s, s.hotkey_print_screen);
+    hotkey::configure(hwnd, s.hotkey_win_shift_s, s.hotkey_print_screen, s.hotkey_record);
     if s.start_with_windows {
         // Keep the Run entry pointing at the current executable location.
         autostart::set(true);
@@ -346,6 +368,7 @@ pub fn execute(cmd: Command) {
         Command::Background => {}
         Command::Settings => crate::settings_window::open(null_mut()),
         Command::Snip(mode) => request_snip(Source::Shortcut, mode, 0),
+        Command::Record => request_record(Source::Shortcut),
         Command::File(path) => match encode::load(&path) {
             Ok(img) => {
                 kirie_editor::open(Some(img), Some(path));
@@ -373,6 +396,11 @@ pub fn request_snip(source: Source, mode: Option<SnipMode>, delay: u32) {
     if SNIPPING.with(|s| s.get()) {
         return;
     }
+    if kirie_record::is_active() {
+        // The overlay would end up in the video.
+        kirie_record::focus();
+        return;
+    }
     if delay > 0 {
         if let Source::Editor(h) = source {
             hide_for_capture(h as HWND);
@@ -381,7 +409,19 @@ pub fn request_snip(source: Source, mode: Option<SnipMode>, delay: u32) {
         unsafe { SetTimer(host(), TIMER_DELAY, delay * 1000, None) };
         return;
     }
-    run_snip(source, mode);
+    run_snip(source, mode, false);
+}
+
+/// Opens the overlay with the switch on screen recording.
+pub fn request_record(source: Source) {
+    if SNIPPING.with(|s| s.get()) {
+        return;
+    }
+    if kirie_record::is_active() {
+        kirie_record::focus();
+        return;
+    }
+    run_snip(source, None, true);
 }
 
 fn hide_for_capture(h: HWND) {
@@ -404,7 +444,7 @@ fn restore_after_capture(h: HWND) {
     }
 }
 
-fn run_snip(source: Source, mode: Option<SnipMode>) {
+fn run_snip(source: Source, mode: Option<SnipMode>, record: bool) {
     SNIPPING.with(|s| s.set(true));
     toast::hide();
     let editor = match source {
@@ -415,7 +455,13 @@ fn run_snip(source: Source, mode: Option<SnipMode>) {
         hide_for_capture(h);
     }
     let s = settings::current();
-    let opts = Options { mode: mode.unwrap_or(s.mode), delay: s.delay, palette: current_palette(), show_delay: true };
+    let opts = Options {
+        mode: mode.unwrap_or(s.mode),
+        delay: s.delay,
+        palette: current_palette(),
+        show_delay: true,
+        record,
+    };
     let outcome = kirie_overlay::select(&opts);
     SNIPPING.with(|s| s.set(false));
     match outcome {
@@ -439,6 +485,40 @@ fn run_snip(source: Source, mode: Option<SnipMode>) {
             }
             deliver(image, editor);
         }
+        Outcome::Record { rect } => {
+            // The editor stays hidden while recording and comes back afterwards.
+            RECORD_EDITOR.with(|r| r.set(editor.map(|h| h as isize)));
+            if !kirie_record::start(rect, current_palette(), recording_done) {
+                if let Some(h) = RECORD_EDITOR.with(|r| r.take()) {
+                    restore_after_capture(h as HWND);
+                }
+            }
+        }
+    }
+}
+
+/// End of a recording session (runs from the top-level loop).
+fn recording_done(outcome: kirie_record::Outcome) {
+    if let Some(h) = RECORD_EDITOR.with(|r| r.take()) {
+        restore_after_capture(h as HWND);
+    }
+    match outcome {
+        kirie_record::Outcome::Saved(mut rec) => {
+            if !rec.saved {
+                match kirie_record::save_as(null_mut(), &rec.path) {
+                    Some(p) => rec.path = p,
+                    None => return,
+                }
+            }
+            if settings::current().show_toast {
+                toast::show_video(rec.thumb, rec.path);
+            }
+        }
+        kirie_record::Outcome::Failed(err) => {
+            let msg = format!("{}\n\n{err}", kirie_record::strings::s().failed);
+            kirie_core::win::error_box(null_mut(), "Kirie", &msg);
+        }
+        kirie_record::Outcome::Cancelled | kirie_record::Outcome::Discarded => {}
     }
 }
 

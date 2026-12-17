@@ -5,6 +5,7 @@ members = [
     "crates/kirie-capture",
     "crates/kirie-overlay",
     "crates/kirie-editor",
+    "crates/kirie-record",
     "crates/kirie-app",
 ]
 
@@ -21,6 +22,7 @@ kirie-core = { path = "crates/kirie-core" }
 kirie-capture = { path = "crates/kirie-capture" }
 kirie-overlay = { path = "crates/kirie-overlay" }
 kirie-editor = { path = "crates/kirie-editor" }
+kirie-record = { path = "crates/kirie-record" }
 
 png = "0.17"
 jpeg-encoder = "0.6"

@@ -39,6 +39,10 @@ pub const DELAYS: [u32; 4] = [0, 3, 5, 10];
 pub struct Settings {
     pub hotkey_win_shift_s: bool,
     pub hotkey_print_screen: bool,
+    /// `Win+Shift+R` starts a screen recording.
+    pub hotkey_record: bool,
+    /// Recordings go straight to `Videos\Screen Recordings`; otherwise Kirie asks where.
+    pub record_auto_save: bool,
     pub auto_copy: bool,
     pub auto_save: bool,
     pub ask_save: bool,
@@ -63,6 +67,8 @@ impl Default for Settings {
         Settings {
             hotkey_win_shift_s: true,
             hotkey_print_screen: false,
+            hotkey_record: true,
+            record_auto_save: true,
             auto_copy: true,
             auto_save: true,
             ask_save: true,
@@ -130,6 +136,8 @@ impl Settings {
             match k {
                 "hotkey_win_shift_s" => s.hotkey_win_shift_s = parse_bool(v).unwrap_or(s.hotkey_win_shift_s),
                 "hotkey_print_screen" => s.hotkey_print_screen = parse_bool(v).unwrap_or(s.hotkey_print_screen),
+                "hotkey_record" => s.hotkey_record = parse_bool(v).unwrap_or(s.hotkey_record),
+                "record_auto_save" => s.record_auto_save = parse_bool(v).unwrap_or(s.record_auto_save),
                 "auto_copy" => s.auto_copy = parse_bool(v).unwrap_or(s.auto_copy),
                 "auto_save" => s.auto_save = parse_bool(v).unwrap_or(s.auto_save),
                 "ask_save" => s.ask_save = parse_bool(v).unwrap_or(s.ask_save),
@@ -189,6 +197,8 @@ impl Settings {
         };
         kv("hotkey_win_shift_s", b(self.hotkey_win_shift_s));
         kv("hotkey_print_screen", b(self.hotkey_print_screen));
+        kv("hotkey_record", b(self.hotkey_record));
+        kv("record_auto_save", b(self.record_auto_save));
         kv("auto_copy", b(self.auto_copy));
         kv("auto_save", b(self.auto_save));
         kv("ask_save", b(self.ask_save));
@@ -266,7 +276,16 @@ mod tests {
         s.theme = ThemeMode::Dark;
         s.language = LangSetting::En;
         s.outline_color = Color::hex(0x123456);
+        s.hotkey_record = false;
+        s.record_auto_save = false;
         assert_eq!(Settings::parse(&s.serialize()), s);
+    }
+
+    #[test]
+    fn recording_defaults() {
+        let s = Settings::parse("");
+        assert!(s.hotkey_record);
+        assert!(s.record_auto_save);
     }
 
     #[test]
