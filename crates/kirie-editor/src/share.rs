@@ -6,11 +6,11 @@ use std::path::Path;
 
 use windows::core::{factory, AgileReference, Interface, HSTRING};
 use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
-use windows::Foundation::Collections::IIterable;
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::RandomAccessStreamReference;
 use windows::Storage::{IStorageItem, StorageFile};
 use windows::Win32::UI::Shell::IDataTransferManagerInterop;
+use windows_collections::IIterable;
 use windows_sys::Win32::Foundation::HWND;
 
 thread_local! {

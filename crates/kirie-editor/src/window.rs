@@ -13,8 +13,7 @@ use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dpi_of, force_foreground, handler, monitor_of_point, rect_from_win, set_dark_mode,
-    wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec,
-    WM_MOUSELEAVE, WM_NCMOUSELEAVE,
+    wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE, WM_NCMOUSELEAVE,
 };
 use kirie_core::{clipboard, encode, paths, Image};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
