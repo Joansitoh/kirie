@@ -196,7 +196,12 @@ enum Kind {
     /// Back button and page title (the rectangle is the title's).
     Header,
     Section(&'static str),
-    Card { title: &'static str, desc: &'static str, key: Option<Key>, exp: Option<Exp> },
+    Card {
+        title: &'static str,
+        desc: &'static str,
+        key: Option<Key>,
+        exp: Option<Exp>,
+    },
     /// Expander child: where files are saved, with an "Open folder" button.
     Folder(Folder),
     /// Expander child: outline colours.

@@ -133,7 +133,8 @@ pub fn radio(c: &mut Canvas, x: i32, y: i32, selected: bool, hover: bool, pal: &
     let r = d / 2.0;
     let (cx, cy) = (x as f32 + r, y as f32 + r);
     if selected {
-        let col = if hover { pal.accent.mix(if pal.dark { Color::BLACK } else { Color::WHITE }, 0.1) } else { pal.accent };
+        let col =
+            if hover { pal.accent.mix(if pal.dark { Color::BLACK } else { Color::WHITE }, 0.1) } else { pal.accent };
         c.fill_circle(cx, cy, r, col);
         let dot = if hover { dpf(7.0, dpi) } else { dpf(6.0, dpi) };
         c.fill_circle(cx, cy, dot, pal.on_accent);
