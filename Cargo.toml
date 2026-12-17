@@ -27,6 +27,8 @@ jpeg-encoder = "0.6"
 jpeg-decoder = { version = "0.3", default-features = false }
 gif = "0.13"
 embed-resource = "2.5"
+# Enables `IAsyncOperation::get()` (blocking wait) for the `windows` crate's async types.
+windows-future = "0.2.1"
 
 [workspace.dependencies.windows-sys]
 version = "0.59"

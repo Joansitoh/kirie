@@ -12,8 +12,8 @@ use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, MenuItem};
 use kirie_core::win::{
-    create_window, defer, dp, dpf, dpi_of, force_foreground, handler, monitor_of_point, rect_from_win, set_backdrop,
-    set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMSBT_MAINWINDOW,
+    create_window, defer, dp, dpf, dpi_of, force_foreground, handler, monitor_of_point, rect_from_win, set_dark_mode,
+    wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec,
     WM_MOUSELEAVE, WM_NCMOUSELEAVE,
 };
 use kirie_core::{clipboard, encode, paths, Image};
@@ -148,7 +148,6 @@ enum Drag {
 pub struct Editor {
     dpi: u32,
     pal: Palette,
-    mica: bool,
     size: (i32, i32),
     doc: Option<Document>,
     path: Option<PathBuf>,
@@ -193,7 +192,6 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
     let editor = Editor {
         dpi: 96,
         pal: current_palette(),
-        mica: false,
         size: (0, 0),
         doc: None,
         path: None,
@@ -258,14 +256,13 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         }
         None => (dp(720.0, dpi), dp(400.0, dpi)),
     };
-    let cw = clampi(cw, dp(640.0, dpi).min(work.w), (work.w as f32 * 0.85) as i32);
+    let cw = clampi(cw, dp(880.0, dpi).min(work.w), (work.w as f32 * 0.85) as i32);
     let ch = clampi(ch, dp(420.0, dpi).min(work.h), (work.h as f32 * 0.85) as i32);
     let (ww, wh) = (cw + 2 * fx, ch + fy);
     let x = work.x + (work.w - ww) / 2;
     let y = work.y + (work.h - wh) / 2;
     if let Some(e) = unsafe { handler::<Editor>(hwnd) } {
         e.dpi = dpi;
-        e.mica = set_backdrop(hwnd, DWMSBT_MAINWINDOW);
         set_dark_mode(hwnd, e.pal.dark);
         if let Some(img) = image {
             e.load(hwnd, img, path);
@@ -657,11 +654,9 @@ impl Editor {
                 {
                     let mut c = buf.canvas();
                     let tb = Rect::new(0, 0, w, self.toolbar_h);
-                    if self.mica {
-                        c.set_rect(tb, 0);
-                    } else {
-                        c.set_rect(tb, self.pal.window.premul());
-                    }
+                    // Opaque on purpose: extending the DWM frame (for Mica) under a custom title bar
+                    // makes DWM paint its own caption buttons over ours.
+                    c.set_rect(tb, self.pal.window.premul());
                     c.set_rect(area, self.pal.canvas.premul());
                 }
                 self.draw_image(&mut buf, area);
