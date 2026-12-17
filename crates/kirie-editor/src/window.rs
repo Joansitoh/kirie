@@ -1,5 +1,6 @@
 //! The editor window: custom Fluent title bar + toolbar, zoomable canvas, ink, crop and guides.
 
+use std::cell::Cell;
 use std::mem::zeroed;
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -31,23 +32,29 @@ use windows_sys::Win32::UI::Shell::{DragAcceptFiles, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor,
     SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HCURSOR, HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES,
+    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES,
     MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ACTIVATE, WM_APP,
     WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE,
-    WM_TIMER, WS_OVERLAPPEDWINDOW,
+    WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_KEYUP, WM_SIZE, WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::actions;
-use crate::doc::{blend_ink, Document, Edit, InkKind, Stroke};
+use crate::doc::{blend_ink, blend_layers, constrain, Document, Edit, InkKind, Item as Mark, Shape, ShapeKind, Stroke};
 use crate::flyout::{InkFlyout, HIGHLIGHTER_COLORS, PEN_COLORS};
+use crate::glyphs::{self, Glyph};
 use crate::guides::{Protractor, Ruler};
+use crate::ocr::{self, Outcome, WM_APP_OCR};
+use crate::redact;
+use crate::strings;
+use crate::textsel::{covered, ordered, OcrText, RectF};
 
 pub const WM_APP_LOAD: u32 = WM_APP + 20;
 pub const WM_APP_REFRESH: u32 = WM_APP + 21;
 const TIMER_TIP: usize = 1;
+const TIMER_FLASH: usize = 2;
 const ZOOM_STEPS: [f32; 15] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,9 +64,16 @@ enum Cmd {
     Delay,
     Pen,
     Highlighter,
+    Shapes,
     Eraser,
     Guides,
     Crop,
+    TextActions,
+    CopyAllText,
+    Redact,
+    ShapePick(ShapeKind),
+    ShapeFill,
+    ShapeOutline,
     Undo,
     Redo,
     Zoom,
@@ -80,6 +94,10 @@ enum Kind {
     Chevron,
     Labeled,
     Caption,
+    /// Shape picker button on the shapes sub-toolbar.
+    Pick,
+    /// Colour drop-down on the shapes sub-toolbar.
+    Dropdown,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +112,7 @@ enum Tool {
     None,
     Pen,
     Highlighter,
+    Shape,
     Eraser,
 }
 
@@ -130,6 +149,44 @@ struct Live {
     snap: Snap,
 }
 
+/// Shape being dragged, plus the image area its preview currently occupies.
+struct LiveShape {
+    shape: Shape,
+    shown: Rect,
+}
+
+/// Shape tool preferences (shared by every editor window for the session).
+#[derive(Clone, Copy, Debug)]
+struct ShapePrefs {
+    kind: ShapeKind,
+    color: Color,
+    fill: Option<Color>,
+    size: u32,
+}
+
+thread_local! {
+    static SHAPE_PREFS: Cell<ShapePrefs> = const {
+        Cell::new(ShapePrefs { kind: ShapeKind::Rect, color: Color::hex(0xE81224), fill: None, size: 4 })
+    };
+}
+
+fn shape_prefs() -> ShapePrefs {
+    SHAPE_PREFS.with(|p| p.get())
+}
+
+fn set_shape_prefs(p: ShapePrefs) {
+    SHAPE_PREFS.with(|c| c.set(p));
+}
+
+/// State of text recognition for the current image.
+enum OcrState {
+    Idle,
+    Running,
+    Ready(OcrText),
+    NoLanguage,
+    Failed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Guide {
     Ruler,
@@ -139,6 +196,8 @@ enum Guide {
 enum Drag {
     None,
     Ink,
+    Shape,
+    Select,
     Erase,
     Crop(CropDrag),
     Guide(Guide, f32, f32),
@@ -161,12 +220,22 @@ pub struct Editor {
     text: TextRenderer,
     tool: Tool,
     live: Option<Live>,
+    live_shape: Option<LiveShape>,
     drag: Drag,
+    text_mode: bool,
+    ocr: OcrState,
+    ocr_job: u64,
+    ocr_size: (u32, u32),
+    /// Word selection as (anchor, focus) indices into the OCR words.
+    sel: Option<(usize, usize)>,
+    flash: Option<String>,
     crop: Option<Rect>,
     ruler: Option<Ruler>,
     protractor: Option<Protractor>,
     items: Vec<Item>,
     seps: Vec<Rect>,
+    /// Floating shapes sub-toolbar (below the toolbar while the shape tool is active).
+    subbar: Option<Rect>,
     toolbar_h: i32,
     hover: Option<Cmd>,
     pressed: Option<Cmd>,
@@ -174,7 +243,7 @@ pub struct Editor {
     tracking: bool,
     mouse: (i32, i32),
     force_close: bool,
-    cursors: [HCURSOR; 7],
+    cursors: [HCURSOR; 8],
 }
 
 // --- Public entry points -----------------------------------------------------------------------
@@ -206,12 +275,20 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         text: TextRenderer::new(),
         tool: Tool::None,
         live: None,
+        live_shape: None,
         drag: Drag::None,
+        text_mode: false,
+        ocr: OcrState::Idle,
+        ocr_job: 0,
+        ocr_size: (0, 0),
+        sel: None,
+        flash: None,
         crop: None,
         ruler: None,
         protractor: None,
         items: Vec::new(),
         seps: Vec::new(),
+        subbar: None,
         toolbar_h: 48,
         hover: None,
         pressed: None,
@@ -228,6 +305,7 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
                 LoadCursorW(null_mut(), IDC_SIZEWE),
                 LoadCursorW(null_mut(), IDC_SIZENWSE),
                 LoadCursorW(null_mut(), IDC_SIZENESW),
+                LoadCursorW(null_mut(), IDC_IBEAM),
             ]
         },
     };
@@ -357,6 +435,16 @@ fn delay_label(d: u32) -> &'static str {
     }
 }
 
+fn shape_label(k: ShapeKind) -> &'static str {
+    let s = strings::s();
+    match k {
+        ShapeKind::Line => s.shape_line,
+        ShapeKind::Arrow => s.shape_arrow,
+        ShapeKind::Rect => s.shape_rect,
+        ShapeKind::Ellipse => s.shape_ellipse,
+    }
+}
+
 fn tip_text(cmd: Cmd) -> String {
     let s = t();
     let (label, key) = match cmd {
@@ -365,9 +453,16 @@ fn tip_text(cmd: Cmd) -> String {
         Cmd::Delay => (s.delay, ""),
         Cmd::Pen => (s.pen, ""),
         Cmd::Highlighter => (s.highlighter, ""),
+        Cmd::Shapes => (strings::s().shapes, ""),
         Cmd::Eraser => (s.eraser, ""),
         Cmd::Guides => (s.ruler, ""),
         Cmd::Crop => (s.crop, "Ctrl+R"),
+        Cmd::TextActions => (strings::s().text_actions, ""),
+        Cmd::CopyAllText => (strings::s().copy_all_text, ""),
+        Cmd::Redact => (strings::s().redact, ""),
+        Cmd::ShapePick(k) => (shape_label(k), strings::s().shape_hint),
+        Cmd::ShapeFill => (strings::s().fill, ""),
+        Cmd::ShapeOutline => (strings::s().outline, ""),
         Cmd::Undo => (s.undo, "Ctrl+Z"),
         Cmd::Redo => (s.redo, "Ctrl+Y"),
         Cmd::Zoom => (s.zoom, ""),
@@ -427,12 +522,18 @@ impl Editor {
         self.path = path;
         self.crop = None;
         self.live = None;
+        self.live_shape = None;
         self.drag = Drag::None;
         self.fit = true;
+        self.ocr = OcrState::Idle;
+        self.sel = None;
         self.sync_comp();
         self.update_title(hwnd);
         self.layout();
         self.apply_fit();
+        if self.text_mode {
+            self.ensure_ocr(hwnd);
+        }
         invalidate(hwnd);
     }
 
@@ -462,6 +563,9 @@ impl Editor {
     /// After any document change: refresh, and auto-copy when enabled.
     fn changed(&mut self, hwnd: HWND) {
         self.sync_comp();
+        if self.text_mode {
+            self.ensure_ocr(hwnd);
+        }
         invalidate(hwnd);
         if settings::current().auto_copy {
             if let Some(doc) = &self.doc {
@@ -539,6 +643,7 @@ impl Editor {
         let cap = dp(46.0, d);
         self.items.clear();
         self.seps.clear();
+        self.subbar = None;
         let mut x = w;
         for cmd in [Cmd::Close, Cmd::Maximize, Cmd::Minimize] {
             x -= cap;
@@ -576,16 +681,22 @@ impl Editor {
         let center: Vec<Option<(Cmd, i32, Kind)>> = if self.crop.is_some() {
             vec![Some((Cmd::CropApply, b, Kind::Icon)), Some((Cmd::CropCancel, b, Kind::Icon))]
         } else {
-            vec![
+            let mut v = vec![
                 Some((Cmd::Pen, bc, Kind::Chevron)),
                 Some((Cmd::Highlighter, bc, Kind::Chevron)),
                 Some((Cmd::Eraser, b, Kind::Icon)),
+                Some((Cmd::Shapes, b, Kind::Icon)),
                 Some((Cmd::Guides, b, Kind::Icon)),
-                Some((Cmd::Crop, b, Kind::Icon)),
                 None,
-                Some((Cmd::Undo, b, Kind::Icon)),
-                Some((Cmd::Redo, b, Kind::Icon)),
-            ]
+                Some((Cmd::Crop, b, Kind::Icon)),
+                Some((Cmd::TextActions, b, Kind::Icon)),
+            ];
+            if self.text_mode {
+                v.push(Some((Cmd::CopyAllText, b, Kind::Icon)));
+                v.push(Some((Cmd::Redact, bc, Kind::Chevron)));
+            }
+            v.extend([None, Some((Cmd::Undo, b, Kind::Icon)), Some((Cmd::Redo, b, Kind::Icon))]);
+            v
         };
         let sep = dp(9.0, d);
         let total: i32 = center.iter().map(|c| c.map(|(_, w, _)| w + gap).unwrap_or(sep)).sum::<i32>() - gap;
@@ -609,6 +720,40 @@ impl Editor {
                 }
             }
         }
+        self.layout_subbar();
+    }
+
+    /// Shapes sub-toolbar: shape picker | fill | outline, aligned under the Shapes button.
+    fn layout_subbar(&mut self) {
+        self.subbar = None;
+        if self.doc.is_none() || self.crop.is_some() || self.tool != Tool::Shape {
+            return;
+        }
+        let Some(anchor) = self.item(Cmd::Shapes) else { return };
+        let d = self.dpi;
+        let (pb, gap, pad, sep) = (dp(32.0, d), dp(4.0, d), dp(6.0, d), dp(13.0, d));
+        let es = strings::s();
+        let fs = dp(14.0, d);
+        let dd = |tw: i32| dp(8.0, d) + dp(16.0, d) + dp(8.0, d) + tw + dp(8.0, d) + dp(10.0, d) + dp(8.0, d);
+        let fill_w = dd(self.text.measure(es.fill, fs, NORMAL).0);
+        let out_w = dd(self.text.measure(es.outline, fs, NORMAL).0);
+        let n = ShapeKind::ALL.len() as i32;
+        let total = pad + n * (pb + gap) - gap + sep + fill_w + gap + out_w + pad;
+        let h = pb + 2 * pad;
+        let x = clampi(anchor.rect.x - pad, dp(8.0, d), self.size.0 - total - dp(8.0, d));
+        let y = self.toolbar_h + dp(6.0, d);
+        self.subbar = Some(Rect::new(x, y, total, h));
+        let mut bx = x + pad;
+        for k in ShapeKind::ALL {
+            self.items.push(Item { cmd: Cmd::ShapePick(k), rect: Rect::new(bx, y + pad, pb, pb), kind: Kind::Pick });
+            bx += pb + gap;
+        }
+        bx -= gap;
+        self.seps.push(Rect::new(bx + sep / 2, y + pad + dp(6.0, d), 1, pb - dp(12.0, d)));
+        bx += sep;
+        self.items.push(Item { cmd: Cmd::ShapeFill, rect: Rect::new(bx, y + pad, fill_w, pb), kind: Kind::Dropdown });
+        bx += fill_w + gap;
+        self.items.push(Item { cmd: Cmd::ShapeOutline, rect: Rect::new(bx, y + pad, out_w, pb), kind: Kind::Dropdown });
     }
 
     fn item(&self, cmd: Cmd) -> Option<Item> {
@@ -623,6 +768,11 @@ impl Editor {
         match cmd {
             Cmd::Undo => self.doc.as_ref().map(|d| d.can_undo()).unwrap_or(false),
             Cmd::Redo => self.doc.as_ref().map(|d| d.can_redo()).unwrap_or(false),
+            Cmd::CopyAllText => self.ocr_text().map(|t| !t.is_empty()).unwrap_or(false),
+            Cmd::Redact => {
+                self.ocr_text().map(|t| !t.is_empty()).unwrap_or(false)
+                    || self.doc.as_ref().map(|d| !d.redactions().is_empty()).unwrap_or(false)
+            }
             _ => true,
         }
     }
@@ -631,7 +781,10 @@ impl Editor {
         match cmd {
             Cmd::Pen => self.tool == Tool::Pen,
             Cmd::Highlighter => self.tool == Tool::Highlighter,
+            Cmd::Shapes => self.tool == Tool::Shape,
             Cmd::Eraser => self.tool == Tool::Eraser,
+            Cmd::TextActions => self.text_mode,
+            Cmd::ShapePick(k) => shape_prefs().kind == k,
             Cmd::Guides => self.ruler.is_some() || self.protractor.is_some(),
             _ => false,
         }
@@ -799,12 +952,16 @@ impl Editor {
                 c.line(a, b, e, f, t4, Color::WHITE);
             }
         }
+        if self.text_mode && self.crop.is_none() {
+            self.draw_words(c);
+        }
         if let Some(r) = self.ruler {
             r.draw(c, &mut self.text, &pal, d);
         }
         if let Some(p) = self.protractor {
             p.draw(c, &mut self.text, &pal, d);
         }
+        self.draw_banner(c);
         if self.tool == Tool::Eraser && self.canvas_rect().contains(self.mouse.0, self.mouse.1) && self.crop.is_none() {
             let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
             let r = dpf(8.0, d);
@@ -813,10 +970,93 @@ impl Editor {
         }
     }
 
+    /// Recognized words: the image is dimmed slightly and every word gets a soft highlight;
+    /// selected words use the accent colour.
+    fn draw_words(&self, c: &mut Canvas) {
+        let Some(t) = self.ocr_text() else { return };
+        if t.is_empty() {
+            return;
+        }
+        c.fill_rect(self.image_dest(), Color::argb(0x38, 0, 0, 0));
+        let sel = self.sel.map(|(a, b)| ordered(a, b));
+        let (ox, oy) = self.origin();
+        let z = self.zoom;
+        let pad = dpf(2.0, self.dpi);
+        let rad = dpf(2.0, self.dpi);
+        let accent = self.pal.accent;
+        for (i, w) in t.words.iter().enumerate() {
+            let r = w.rect;
+            let (x, y) = (ox + r.x * z - pad, oy + r.y * z - pad);
+            let (ww, hh) = (r.w * z + 2.0 * pad, r.h * z + 2.0 * pad);
+            if sel.as_ref().map(|s| s.contains(&i)).unwrap_or(false) {
+                c.fill_round_rect(x, y, ww, hh, rad, accent.with_alpha(0x80));
+            } else {
+                c.fill_round_rect(x, y, ww, hh, rad, Color::argb(0x40, 0xFF, 0xFF, 0xFF));
+                c.stroke_round_rect(x, y, ww, hh, rad, 1.0, Color::argb(0x90, 0xFF, 0xFF, 0xFF));
+            }
+        }
+    }
+
+    /// Status message shown over the top of the canvas (recognition state or a short notice).
+    fn banner_text(&self) -> Option<&'static str> {
+        if !self.text_mode || self.crop.is_some() {
+            return None;
+        }
+        let s = strings::s();
+        match &self.ocr {
+            OcrState::Idle | OcrState::Running => Some(s.ocr_running),
+            OcrState::Ready(t) if t.is_empty() => Some(s.ocr_no_text),
+            OcrState::Ready(_) => None,
+            OcrState::NoLanguage => Some(s.ocr_no_language),
+            OcrState::Failed => Some(s.ocr_failed),
+        }
+    }
+
+    fn draw_banner(&mut self, c: &mut Canvas) {
+        let msg = match (&self.flash, self.banner_text()) {
+            (Some(f), _) => f.clone(),
+            (None, Some(b)) => b.to_string(),
+            (None, None) => return,
+        };
+        let d = self.dpi;
+        let pal = self.pal;
+        let area = self.canvas_rect();
+        let fs = dp(13.0, d);
+        let hpad = dp(16.0, d);
+        let maxw = (area.w - dp(48.0, d)).clamp(dp(120.0, d), dp(560.0, d));
+        let (tw, _) = self.text.measure(&msg, fs, NORMAL);
+        let single = tw + 2 * hpad <= maxw;
+        let (w, h) = if single {
+            (tw + 2 * hpad, dp(36.0, d))
+        } else {
+            let (_, th) = self.text.measure_wrapped(&msg, fs, NORMAL, maxw - 2 * hpad);
+            (maxw, th + dp(20.0, d))
+        };
+        let top = self.subbar.map(|r| r.bottom()).unwrap_or(area.y) + dp(12.0, d);
+        let r = Rect::new(area.x + (area.w - w) / 2, top, w, h);
+        let rad = dpf(6.0, d);
+        let (x, y, fw, fh) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+        c.shadow(x, y + 2.0, fw, fh, rad, dpf(8.0, d), 48);
+        c.fill_round_rect(x, y, fw, fh, rad, pal.flyout);
+        c.stroke_round_rect(x, y, fw, fh, rad, 1.0, pal.flyout_border);
+        if single {
+            self.text.draw(c, &msg, r, fs, NORMAL, pal.text, Align::Center);
+        } else {
+            let inner = Rect::new(r.x + hpad, r.y + dp(10.0, d), r.w - 2 * hpad, r.h - dp(20.0, d));
+            self.text.draw_wrapped(c, &msg, inner, fs, NORMAL, pal.text);
+        }
+    }
+
     fn draw_toolbar(&mut self, c: &mut Canvas) {
         let d = self.dpi;
         let pal = self.pal;
         let settings = settings::current();
+        if let Some(sb) = self.subbar {
+            let (x, y, w, h, rad) = (sb.x as f32, sb.y as f32, sb.w as f32, sb.h as f32, dpf(8.0, d));
+            c.shadow(x, y + 2.0, w, h, rad, dpf(8.0, d), 48);
+            c.fill_round_rect(x, y, w, h, rad, pal.flyout);
+            c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.flyout_border);
+        }
         for s in &self.seps {
             c.fill_rect(*s, pal.divider);
         }
@@ -859,6 +1099,46 @@ impl Editor {
                 icons::draw_centered(c, Icon::Check, r, dpf(16.0, d), pal.on_accent);
                 continue;
             }
+            if it.kind == Kind::Pick {
+                let sel = self.selected(it.cmd);
+                button_bg(c, r, &pal, hover, pressed, sel, dpf(4.0, d));
+                if sel {
+                    let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+                    c.stroke_round_rect(x, y, w, h, dpf(4.0, d), 1.0, pal.accent);
+                }
+                if let Cmd::ShapePick(k) = it.cmd {
+                    glyphs::draw_centered(c, Glyph::Shape(k), r, dpf(16.0, d), fg);
+                }
+                continue;
+            }
+            if it.kind == Kind::Dropdown {
+                button_bg(c, r, &pal, hover, pressed, false, dpf(4.0, d));
+                let prefs = shape_prefs();
+                let (cx, cy) = (r.x as f32 + dpf(16.0, d), r.y as f32 + r.h as f32 / 2.0);
+                let rad = dpf(7.0, d);
+                let label = if it.cmd == Cmd::ShapeFill {
+                    match prefs.fill {
+                        Some(col) => {
+                            c.fill_circle(cx, cy, rad, col);
+                            c.stroke_circle(cx, cy, rad, 1.0, pal.control_border);
+                        }
+                        None => {
+                            let k = rad * 0.7;
+                            c.stroke_circle(cx, cy, rad, dpf(1.5, d), fg);
+                            c.line(cx - k, cy + k, cx + k, cy - k, dpf(1.5, d), fg);
+                        }
+                    }
+                    strings::s().fill
+                } else {
+                    c.stroke_circle(cx, cy, rad, dpf(3.5, d), prefs.color);
+                    strings::s().outline
+                };
+                let tr = Rect::new(r.x + dp(32.0, d), r.y, r.w - dp(54.0, d), r.h);
+                self.text.draw(c, label, tr, dp(14.0, d), NORMAL, fg, Align::Left);
+                let cr = Rect::new(r.right() - dp(22.0, d), r.y, dp(12.0, d), r.h);
+                icons::draw_centered(c, Icon::ChevronDown, cr, dpf(10.0, d), pal.text_secondary);
+                continue;
+            }
             button_bg(c, r, &pal, hover, pressed, self.selected(it.cmd), dpf(4.0, d));
             match it.kind {
                 Kind::Labeled => {
@@ -868,14 +1148,18 @@ impl Editor {
                     self.text.draw(c, t().new_snip, tr, dp(14.0, d), NORMAL, fg, Align::Left);
                 }
                 Kind::Chevron => {
-                    let icon = match it.cmd {
-                        Cmd::Mode => mode_icon(settings.mode),
-                        Cmd::Delay => Icon::Clock,
-                        Cmd::Pen => Icon::Pen,
-                        _ => Icon::Highlighter,
-                    };
                     let ir = Rect::new(r.x + dp(4.0, d), r.y, r.w - dp(20.0, d), r.h);
-                    icons::draw_centered(c, icon, ir, dpf(16.0, d), fg);
+                    if it.cmd == Cmd::Redact {
+                        glyphs::draw_centered(c, Glyph::Redact, ir, dpf(16.0, d), fg);
+                    } else {
+                        let icon = match it.cmd {
+                            Cmd::Mode => mode_icon(settings.mode),
+                            Cmd::Delay => Icon::Clock,
+                            Cmd::Pen => Icon::Pen,
+                            _ => Icon::Highlighter,
+                        };
+                        icons::draw_centered(c, icon, ir, dpf(16.0, d), fg);
+                    }
                     let cr = Rect::new(r.right() - dp(18.0, d), r.y, dp(12.0, d), r.h);
                     icons::draw_centered(c, Icon::ChevronDown, cr, dpf(10.0, d), pal.text_secondary);
                     let swatch = match it.cmd {
@@ -902,6 +1186,14 @@ impl Editor {
                         );
                         self.text.draw(c, &label, badge, dp(10.0, d), NORMAL, pal.on_accent, Align::Center);
                     }
+                }
+                _ if matches!(it.cmd, Cmd::Shapes | Cmd::TextActions | Cmd::CopyAllText) => {
+                    let g = match it.cmd {
+                        Cmd::Shapes => Glyph::Shapes,
+                        Cmd::TextActions => Glyph::TextActions,
+                        _ => Glyph::CopyText,
+                    };
+                    glyphs::draw_centered(c, g, r, dpf(16.0, d), fg);
                 }
                 _ => {
                     let icon = match it.cmd {
@@ -1055,7 +1347,7 @@ impl Editor {
 
     fn end_ink(&mut self, hwnd: HWND) {
         if let (Some(live), Some(doc)) = (self.live.take(), self.doc.as_mut()) {
-            doc.edit(Edit::PushStroke(live.stroke));
+            doc.edit(Edit::Push(Mark::Ink(live.stroke)));
             self.changed(hwnd);
         }
     }
@@ -1064,11 +1356,235 @@ impl Editor {
         let (ix, iy) = self.to_img(x as f32, y as f32);
         let radius = dpf(8.0, self.dpi) / self.zoom;
         let Some(doc) = self.doc.as_mut() else { return };
-        let hits = doc.strokes_near(ix, iy, radius);
+        let hits = doc.items_near(ix, iy, radius);
         if !hits.is_empty() {
-            doc.edit(Edit::RemoveStrokes(hits));
+            doc.edit(Edit::Remove(hits));
             self.changed(hwnd);
         }
+    }
+
+    // --- Shapes -------------------------------------------------------------------------------
+
+    fn begin_shape(&mut self, x: i32, y: i32) {
+        if self.doc.is_none() {
+            return;
+        }
+        let p = shape_prefs();
+        let width = dpf(p.size as f32, self.dpi) / self.zoom;
+        let a = self.to_img(x as f32, y as f32);
+        let shape = Shape { kind: p.kind, color: p.color, fill: p.fill, width, a, b: a };
+        self.live_shape = Some(LiveShape { shape, shown: Rect::default() });
+        self.drag = Drag::Shape;
+    }
+
+    fn move_shape(&mut self, hwnd: HWND, x: i32, y: i32) {
+        let b = self.to_img(x as f32, y as f32);
+        let Some(ls) = self.live_shape.as_mut() else { return };
+        ls.shape.b = if shift() { constrain(ls.shape.kind, ls.shape.a, b) } else { b };
+        if let Some(r) = self.refresh_shape_preview() {
+            invalidate_rect(hwnd, self.img_to_client(r).inflate(2));
+        }
+    }
+
+    /// Redraws the live shape into the display surface; returns the dirty image rect.
+    fn refresh_shape_preview(&mut self) -> Option<Rect> {
+        let doc = self.doc.as_ref()?;
+        let ls = self.live_shape.as_mut()?;
+        let limit = doc.rect();
+        let layers = if ls.shape.is_degenerate() { Vec::new() } else { ls.shape.layers(limit) };
+        let now = layers.iter().fold(Rect::default(), |acc, l| acc.union(&l.0.rect));
+        let dirty = ls.shown.union(&now).intersect(&limit);
+        ls.shown = now;
+        let w = doc.width();
+        let px = self.comp.pixels();
+        if px.len() != doc.committed.len() || dirty.is_empty() {
+            return None;
+        }
+        for y in dirty.y..dirty.bottom() {
+            let a = (y as u32 * w) as usize + dirty.x as usize;
+            px[a..a + dirty.w as usize].copy_from_slice(&doc.committed[a..a + dirty.w as usize]);
+        }
+        blend_layers(px, w, &layers);
+        display_flatten(px, w, dirty);
+        Some(dirty)
+    }
+
+    fn end_shape(&mut self, hwnd: HWND) {
+        let Some(ls) = self.live_shape.take() else { return };
+        match self.doc.as_mut() {
+            Some(doc) if !ls.shape.is_degenerate() => {
+                doc.edit(Edit::Push(Mark::Shape(ls.shape)));
+                self.changed(hwnd);
+            }
+            _ => {
+                self.sync_comp();
+                invalidate(hwnd);
+            }
+        }
+    }
+
+    // --- Text actions -------------------------------------------------------------------------
+
+    fn ocr_text(&self) -> Option<&OcrText> {
+        match &self.ocr {
+            OcrState::Ready(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Starts recognition when the current image has no (or an outdated) result.
+    fn ensure_ocr(&mut self, hwnd: HWND) {
+        let Some(doc) = &self.doc else { return };
+        let size = (doc.width(), doc.height());
+        let needed = match self.ocr {
+            OcrState::Idle | OcrState::Failed => true,
+            _ => self.ocr_size != size,
+        };
+        if !needed {
+            return;
+        }
+        let img = doc.flatten();
+        self.ocr_job = ocr::next_job();
+        self.ocr_size = size;
+        self.ocr = OcrState::Running;
+        self.sel = None;
+        ocr::spawn(hwnd, self.ocr_job, img);
+    }
+
+    fn ocr_done(&mut self, hwnd: HWND) {
+        for (job, outcome) in ocr::take(hwnd) {
+            if job != self.ocr_job {
+                continue;
+            }
+            self.ocr = match outcome {
+                Outcome::Text(t) => OcrState::Ready(t),
+                Outcome::NoLanguage => OcrState::NoLanguage,
+                Outcome::Failed => OcrState::Failed,
+            };
+            self.sel = None;
+        }
+        self.layout();
+        invalidate(hwnd);
+    }
+
+    fn set_text_mode(&mut self, hwnd: HWND, on: bool) {
+        if on == self.text_mode {
+            return;
+        }
+        self.text_mode = on;
+        self.sel = None;
+        if on {
+            self.tool = Tool::None;
+            self.ensure_ocr(hwnd);
+        }
+        self.layout();
+        invalidate(hwnd);
+    }
+
+    /// Index of the recognized word under a client point.
+    fn word_under(&self, x: i32, y: i32) -> Option<usize> {
+        let t = self.ocr_text()?;
+        let (ix, iy) = self.to_img(x as f32, y as f32);
+        t.word_at(ix, iy, dpf(3.0, self.dpi) / self.zoom)
+    }
+
+    fn select_all(&mut self, hwnd: HWND) {
+        let n = self.ocr_text().map(|t| t.words.len()).unwrap_or(0);
+        if n > 0 {
+            self.sel = Some((0, n - 1));
+            invalidate(hwnd);
+        }
+    }
+
+    /// Text of the selection (or of everything), leaving out words hidden by redactions.
+    fn text_for_copy(&self, all: bool) -> Option<String> {
+        let t = self.ocr_text()?;
+        if t.is_empty() {
+            return None;
+        }
+        let range = if all {
+            0..=t.words.len() - 1
+        } else {
+            let (a, b) = self.sel?;
+            ordered(a, b)
+        };
+        let hidden = self.doc.as_ref().map(|d| d.redactions()).unwrap_or_default();
+        let text = t.text_of(range, |w| covered(&w.rect, &hidden));
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    fn copy_text(&mut self, hwnd: HWND, all: bool) {
+        if let Some(text) = self.text_for_copy(all) {
+            if ocr::copy_text(hwnd, &text) {
+                self.flash(hwnd, strings::s().text_copied.to_string());
+            }
+        }
+    }
+
+    fn redact_boxes(&mut self, hwnd: HWND, boxes: &[RectF]) {
+        let rects: Vec<Rect> = boxes.iter().map(|r| r.outer((r.h * 0.12).max(2.0))).collect();
+        let n = match self.doc.as_mut() {
+            Some(doc) => doc.add_redactions(&rects),
+            None => return,
+        };
+        if n > 0 {
+            self.changed(hwnd);
+            self.flash(hwnd, strings::s().redacted_n.replace("{n}", &n.to_string()));
+        } else {
+            self.flash(hwnd, strings::s().redact_none.to_string());
+        }
+    }
+
+    /// Covers every detected e-mail address and phone number.
+    fn redact_auto(&mut self, hwnd: HWND) {
+        let Some(boxes) = self.ocr_text().map(redact::sensitive_boxes) else { return };
+        self.redact_boxes(hwnd, &boxes);
+    }
+
+    fn redact_selection(&mut self, hwnd: HWND) {
+        let boxes = match (self.ocr_text(), self.sel) {
+            (Some(t), Some((a, b))) => t.range_boxes(ordered(a, b)),
+            _ => return,
+        };
+        self.sel = None;
+        self.redact_boxes(hwnd, &boxes);
+    }
+
+    fn remove_redactions(&mut self, hwnd: HWND) {
+        if self.doc.as_mut().map(|d| d.remove_redactions()).unwrap_or(false) {
+            self.changed(hwnd);
+        }
+    }
+
+    /// Shows a short message over the canvas.
+    fn flash(&mut self, hwnd: HWND, msg: String) {
+        self.flash = Some(msg);
+        unsafe {
+            SetTimer(hwnd, TIMER_FLASH, 2500, None);
+        }
+        invalidate(hwnd);
+    }
+
+    fn text_context_menu(&mut self, hwnd: HWND, x: i32, y: i32) {
+        if !self.text_mode || self.crop.is_some() || !self.canvas_rect().contains(x, y) {
+            return;
+        }
+        if self.ocr_text().map(|t| t.is_empty()).unwrap_or(true) {
+            return;
+        }
+        if let Some(i) = self.word_under(x, y) {
+            let inside = self.sel.map(|(a, b)| ordered(a, b).contains(&i)).unwrap_or(false);
+            if !inside {
+                self.sel = Some((i, i));
+                invalidate(hwnd);
+            }
+        }
+        let anchor = self.screen_rect(hwnd, Rect::new(x, y, 1, 1));
+        defer(move || text_menu(hwnd, anchor, true));
     }
 
     fn crop_hit(&self, x: i32, y: i32) -> Option<Handle> {
@@ -1194,8 +1710,28 @@ impl Editor {
                 return;
             }
         }
+        if self.text_mode {
+            if let Some(i) = self.word_under(x, y) {
+                let anchor = match self.sel {
+                    Some((a, _)) if shift() => a,
+                    _ => i,
+                };
+                self.sel = Some((anchor, i));
+                self.drag = Drag::Select;
+                invalidate(hwnd);
+                return;
+            }
+            if self.sel.take().is_some() {
+                invalidate(hwnd);
+            }
+            if self.can_pan() {
+                self.drag = Drag::Pan(x, y, self.ox, self.oy);
+            }
+            return;
+        }
         match self.tool {
             Tool::Pen | Tool::Highlighter => self.begin_ink(hwnd, x, y),
+            Tool::Shape => self.begin_shape(x, y),
             Tool::Eraser => {
                 self.drag = Drag::Erase;
                 self.erase_at(hwnd, x, y);
@@ -1224,6 +1760,21 @@ impl Editor {
         match self.drag {
             Drag::Ink => {
                 self.move_ink(hwnd, x, y);
+                return;
+            }
+            Drag::Shape => {
+                self.move_shape(hwnd, x, y);
+                return;
+            }
+            Drag::Select => {
+                let (ix, iy) = self.to_img(x as f32, y as f32);
+                let focus = self.ocr_text().and_then(|t| t.nearest_word(ix, iy));
+                if let (Some(f), Some((a, b))) = (focus, self.sel) {
+                    if f != b {
+                        self.sel = Some((a, f));
+                        invalidate(hwnd);
+                    }
+                }
                 return;
             }
             Drag::Erase => {
@@ -1285,17 +1836,20 @@ impl Editor {
         }
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Ink => self.end_ink(hwnd),
+            Drag::Shape => self.end_shape(hwnd),
             Drag::Crop(_) | Drag::Guide(..) => invalidate(hwnd),
             _ => {}
         }
     }
 
     fn cursor_for(&self, x: i32, y: i32) -> HCURSOR {
-        let [arrow, cross, all, ns, we, nwse, nesw] = self.cursors;
-        if let Drag::Pan(..) = self.drag {
-            return all;
+        let [arrow, cross, all, ns, we, nwse, nesw, ibeam] = self.cursors;
+        match self.drag {
+            Drag::Pan(..) => return all,
+            Drag::Select => return ibeam,
+            _ => {}
         }
-        if !self.canvas_rect().contains(x, y) || self.doc.is_none() {
+        if !self.canvas_rect().contains(x, y) || self.doc.is_none() || self.hit_item(x, y).is_some() {
             return arrow;
         }
         if self.crop.is_some() {
@@ -1313,8 +1867,17 @@ impl Editor {
         if self.guide_at(fx, fy).is_some() && !(inking && self.near_guide_edge(fx, fy)) {
             return all;
         }
+        if self.text_mode {
+            return if self.word_under(x, y).is_some() {
+                ibeam
+            } else if self.can_pan() {
+                all
+            } else {
+                arrow
+            };
+        }
         match self.tool {
-            Tool::Pen | Tool::Highlighter | Tool::Eraser => cross,
+            Tool::Pen | Tool::Highlighter | Tool::Shape | Tool::Eraser => cross,
             Tool::None if self.can_pan() => all,
             Tool::None => arrow,
         }
@@ -1322,6 +1885,11 @@ impl Editor {
 
     fn select_tool(&mut self, hwnd: HWND, tool: Tool) {
         self.tool = tool;
+        if tool != Tool::None {
+            self.text_mode = false;
+            self.sel = None;
+        }
+        self.layout();
         invalidate(hwnd);
     }
 
@@ -1329,6 +1897,8 @@ impl Editor {
         let Some(doc) = &self.doc else { return };
         self.crop = Some(doc.rect());
         self.tool = Tool::None;
+        self.text_mode = false;
+        self.sel = None;
         self.layout();
         invalidate(hwnd);
     }
@@ -1408,7 +1978,7 @@ impl Editor {
                 if self.tool == tool {
                     if !popup_recently_closed() {
                         let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
-                        defer(move || ink_flyout(hwnd, tool == Tool::Pen, anchor));
+                        defer(move || ink_flyout(hwnd, tool, anchor));
                     }
                 } else {
                     self.select_tool(hwnd, tool);
@@ -1422,6 +1992,35 @@ impl Editor {
                     }
                 } else {
                     self.select_tool(hwnd, Tool::Eraser);
+                }
+            }
+            Cmd::Shapes => {
+                let tool = if self.tool == Tool::Shape { Tool::None } else { Tool::Shape };
+                self.select_tool(hwnd, tool);
+            }
+            Cmd::ShapePick(k) => {
+                set_shape_prefs(ShapePrefs { kind: k, ..shape_prefs() });
+                invalidate(hwnd);
+            }
+            Cmd::ShapeFill | Cmd::ShapeOutline => {
+                if !popup_recently_closed() {
+                    let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
+                    if cmd == Cmd::ShapeFill {
+                        defer(move || fill_flyout(hwnd, anchor));
+                    } else {
+                        defer(move || ink_flyout(hwnd, Tool::Shape, anchor));
+                    }
+                }
+            }
+            Cmd::TextActions => {
+                let on = !self.text_mode;
+                self.set_text_mode(hwnd, on);
+            }
+            Cmd::CopyAllText => self.copy_text(hwnd, true),
+            Cmd::Redact => {
+                if !popup_recently_closed() {
+                    let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
+                    defer(move || text_menu(hwnd, anchor, false));
                 }
             }
             Cmd::Undo => self.undo(hwnd, false),
@@ -1446,9 +2045,22 @@ impl Editor {
 
     fn key(&mut self, hwnd: HWND, vk: u32) -> bool {
         let c = ctrl();
+        if vk == VK_SHIFT as u32 {
+            // Re-apply (or release) the Shift constraint of a shape being dragged.
+            if let Drag::Shape = self.drag {
+                self.move_shape(hwnd, self.mouse.0, self.mouse.1);
+            }
+            return false;
+        }
         if vk == VK_ESCAPE as u32 {
             if self.crop.is_some() {
                 self.exit_crop(hwnd, false);
+            } else if self.text_mode {
+                if self.sel.take().is_some() {
+                    invalidate(hwnd);
+                } else {
+                    self.set_text_mode(hwnd, false);
+                }
             } else if self.tool != Tool::None {
                 self.select_tool(hwnd, Tool::None);
             }
@@ -1468,7 +2080,14 @@ impl Editor {
             0x53 if has_doc => defer(move || {
                 save_as(hwnd);
             }),
-            0x43 if has_doc => self.copy(hwnd),
+            0x43 if has_doc => {
+                if self.text_mode && self.sel.is_some() {
+                    self.copy_text(hwnd, false);
+                } else {
+                    self.copy(hwnd);
+                }
+            }
+            0x41 if self.text_mode => self.select_all(hwnd),
             0x5A if has_doc => self.undo(hwnd, shift()),
             0x59 if has_doc => self.undo(hwnd, true),
             0x50 if has_doc => defer(move || print(hwnd)),
@@ -1767,6 +2386,28 @@ impl WindowProc for Editor {
                     None
                 }
             }
+            WM_KEYUP => {
+                if wp as u32 == VK_SHIFT as u32 {
+                    if let Drag::Shape = self.drag {
+                        self.move_shape(hwnd, self.mouse.0, self.mouse.1);
+                    }
+                }
+                None
+            }
+            WM_RBUTTONUP => {
+                self.text_context_menu(hwnd, x_lparam(lp), y_lparam(lp));
+                Some(0)
+            }
+            WM_TIMER if wp == TIMER_FLASH => {
+                unsafe { KillTimer(hwnd, TIMER_FLASH) };
+                self.flash = None;
+                invalidate(hwnd);
+                Some(0)
+            }
+            WM_APP_OCR => {
+                self.ocr_done(hwnd);
+                Some(0)
+            }
             WM_TIMER if wp == TIMER_TIP => {
                 unsafe { KillTimer(hwnd, TIMER_TIP) };
                 if let Some(cmd) = self.hover {
@@ -1806,6 +2447,7 @@ impl WindowProc for Editor {
                 None
             }
             WM_NCDESTROY => {
+                ocr::take(hwnd);
                 crate::unregister(hwnd);
                 None
             }
@@ -1898,25 +2540,76 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
     }
 }
 
-fn ink_flyout(hwnd: HWND, pen: bool, anchor: Rect) {
+/// Colour + size flyout of the pen, the highlighter or the shape outline.
+fn ink_flyout(hwnd: HWND, tool: Tool, anchor: Rect) {
     let Some((pal, dpi)) = with_editor(hwnd, |e| (e.pal, e.dpi)) else { return };
     let s = settings::current();
-    let fl = if pen {
-        InkFlyout::new(&PEN_COLORS, s.pen_color, s.pen_size, 1, 24)
-    } else {
-        InkFlyout::new(&HIGHLIGHTER_COLORS, s.highlighter_color, s.highlighter_size, 4, 48)
+    let prefs = shape_prefs();
+    let fl = match tool {
+        Tool::Highlighter => InkFlyout::new(&HIGHLIGHTER_COLORS, s.highlighter_color, s.highlighter_size, 4, 48),
+        Tool::Shape => InkFlyout::new(&PEN_COLORS, prefs.color, prefs.size, 1, 24),
+        _ => InkFlyout::new(&PEN_COLORS, s.pen_color, s.pen_size, 1, 24),
     };
     let fl = run_popup(hwnd, anchor, fl, pal, dpi);
-    settings::update(|s| {
-        if pen {
-            s.pen_color = fl.color;
-            s.pen_size = fl.size;
-        } else {
-            s.highlighter_color = fl.color;
+    match tool {
+        Tool::Shape => set_shape_prefs(ShapePrefs { color: fl.color.unwrap_or(prefs.color), size: fl.size, ..prefs }),
+        Tool::Highlighter => settings::update(|s| {
+            s.highlighter_color = fl.color.unwrap_or(s.highlighter_color);
             s.highlighter_size = fl.size;
-        }
-    });
+        }),
+        _ => settings::update(|s| {
+            s.pen_color = fl.color.unwrap_or(s.pen_color);
+            s.pen_size = fl.size;
+        }),
+    }
     invalidate(hwnd);
+}
+
+/// Fill colour flyout of the shape tool ("no fill" first).
+fn fill_flyout(hwnd: HWND, anchor: Rect) {
+    let Some((pal, dpi)) = with_editor(hwnd, |e| (e.pal, e.dpi)) else { return };
+    let prefs = shape_prefs();
+    let fl = run_popup(hwnd, anchor, InkFlyout::fill(&PEN_COLORS, prefs.fill), pal, dpi);
+    set_shape_prefs(ShapePrefs { fill: fl.color, ..prefs });
+    invalidate(hwnd);
+}
+
+/// Text actions menu: the full context menu (`full`) or only the redaction commands.
+fn text_menu(hwnd: HWND, anchor: Rect, full: bool) {
+    let Some((pal, dpi, has_text, has_sel, has_red)) = with_editor(hwnd, |e| {
+        (
+            e.pal,
+            e.dpi,
+            e.ocr_text().map(|t| !t.is_empty()).unwrap_or(false),
+            e.sel.is_some(),
+            e.doc.as_ref().map(|d| !d.redactions().is_empty()).unwrap_or(false),
+        )
+    }) else {
+        return;
+    };
+    let s = strings::s();
+    let mut items = Vec::new();
+    if full {
+        items.push(MenuItem::new(1, s.copy_text).icon(Icon::Copy).shortcut("Ctrl+C").enabled(has_sel));
+        items.push(MenuItem::new(2, s.select_all_text).shortcut("Ctrl+A").enabled(has_text));
+        items.push(MenuItem::new(3, s.copy_all_text).enabled(has_text));
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::new(4, s.redact_selection).enabled(has_sel));
+    items.push(MenuItem::new(5, s.redact_auto).enabled(has_text));
+    if !full {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new(6, s.remove_redactions).icon(Icon::Trash).enabled(has_red));
+    }
+    let Some(id) = show_menu(hwnd, anchor, items, pal, dpi) else { return };
+    with_editor(hwnd, |e| match id {
+        1 => e.copy_text(hwnd, false),
+        2 => e.select_all(hwnd),
+        3 => e.copy_text(hwnd, true),
+        4 => e.redact_selection(hwnd),
+        5 => e.redact_auto(hwnd),
+        _ => e.remove_redactions(hwnd),
+    });
 }
 
 fn eraser_menu(hwnd: HWND, anchor: Rect) {

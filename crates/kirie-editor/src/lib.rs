@@ -3,8 +3,13 @@
 mod actions;
 mod doc;
 mod flyout;
+mod glyphs;
 mod guides;
+mod ocr;
+mod redact;
 mod share;
+mod strings;
+mod textsel;
 mod window;
 
 use std::cell::{Cell, RefCell};

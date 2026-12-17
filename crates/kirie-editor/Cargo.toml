@@ -11,6 +11,9 @@ rust-version.workspace = true
 [dependencies]
 kirie-core.workspace = true
 windows-sys.workspace = true
+windows.workspace = true
+windows-future.workspace = true
+windows-collections.workspace = true
 
 [lints]
 workspace = true
