@@ -8,9 +8,9 @@
 
 pub mod clipboard;
 pub mod encode;
+pub mod i18n;
 pub mod icons;
 pub mod image;
-pub mod i18n;
 pub mod paths;
 pub mod raster;
 pub mod settings;

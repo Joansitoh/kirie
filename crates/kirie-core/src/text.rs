@@ -7,10 +7,10 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
-    GetTextFaceW, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, DEFAULT_CHARSET,
-    DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, HBITMAP, HDC, HFONT, HGDIOBJ, LOGFONTW, TRANSPARENT,
+    CreateCompatibleDC, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, GdiFlush, GetTextFaceW, SelectObject,
+    SetBkMode, SetTextColor, ANTIALIASED_QUALITY, DEFAULT_CHARSET, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBITMAP, HDC, HFONT, HGDIOBJ, LOGFONTW,
+    TRANSPARENT,
 };
 
 use crate::raster::{scale, Canvas, Color, Rect};
@@ -137,16 +137,7 @@ impl TextRenderer {
     }
 
     /// Draws one line of text vertically centred in `r`, ellipsized if too long.
-    pub fn draw(
-        &mut self,
-        c: &mut Canvas,
-        text: &str,
-        r: Rect,
-        size: i32,
-        weight: i32,
-        color: Color,
-        align: Align,
-    ) {
+    pub fn draw(&mut self, c: &mut Canvas, text: &str, r: Rect, size: i32, weight: i32, color: Color, align: Align) {
         let a = match align {
             Align::Left => DT_LEFT,
             Align::Center => DT_CENTER,
@@ -160,16 +151,7 @@ impl TextRenderer {
         self.render(c, text, r, size, weight, color, DT_WORDBREAK | DT_LEFT);
     }
 
-    fn render(
-        &mut self,
-        c: &mut Canvas,
-        text: &str,
-        r: Rect,
-        size: i32,
-        weight: i32,
-        color: Color,
-        flags: u32,
-    ) {
+    fn render(&mut self, c: &mut Canvas, text: &str, r: Rect, size: i32, weight: i32, color: Color, flags: u32) {
         let vis = r.intersect(&c.clip());
         if vis.is_empty() || text.is_empty() {
             return;

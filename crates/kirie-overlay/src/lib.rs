@@ -17,19 +17,17 @@ use kirie_core::text::{Align, TextRenderer, NORMAL};
 use kirie_core::theme::Palette;
 use kirie_core::ui::{button_bg, show_menu, MenuItem};
 use kirie_core::win::{
-    create_window, dp, dpf, draw_pixels, force_foreground, x_lparam, y_lparam, WindowProc,
-    WindowSpec,
+    create_window, dp, dpf, draw_pixels, force_foreground, x_lparam, y_lparam, WindowProc, WindowSpec,
 };
 use kirie_core::{Canvas, Color, Image, Rect, SnipMode};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsWindow, KillTimer, LoadCursorW,
-    PostMessageW, PostQuitMessage, SetCursor, SetTimer, ShowWindow, TranslateMessage, HCURSOR,
-    HTCLIENT, IDC_ARROW, IDC_CROSS, MSG, SW_HIDE, SW_SHOW, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsWindow, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, SetCursor, SetTimer, ShowWindow, TranslateMessage, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, MSG,
+    SW_HIDE, SW_SHOW, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
+    WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Brightness kept outside the selection (out of 255).
@@ -138,11 +136,7 @@ pub fn select(opts: &Options) -> Outcome {
     let mut pt = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut pt) };
     let mons = monitors();
-    let mon = mons
-        .iter()
-        .find(|m| m.rect.contains(pt.x, pt.y))
-        .or_else(|| mons.first())
-        .copied();
+    let mon = mons.iter().find(|m| m.rect.contains(pt.x, pt.y)).or_else(|| mons.first()).copied();
     let (mon_rect, dpi) = match mon {
         Some(m) => (m.rect, m.dpi),
         None => (vs, 96),
@@ -151,10 +145,8 @@ pub fn select(opts: &Options) -> Outcome {
     let result = Rc::new(RefCell::new(None));
     let done = Rc::new(Cell::new(false));
     let origin = (vs.x, vs.y);
-    let windows = windows
-        .into_iter()
-        .map(|w| WindowInfo { hwnd: w.hwnd, rect: w.rect.offset(-origin.0, -origin.1) })
-        .collect();
+    let windows =
+        windows.into_iter().map(|w| WindowInfo { hwnd: w.hwnd, rect: w.rect.offset(-origin.0, -origin.1) }).collect();
     let mut ov = Overlay {
         shot,
         origin,
@@ -517,10 +509,8 @@ impl Overlay {
                     .find(|(x, _)| *x == Btn::Delay)
                     .map(|(_, r)| self.screen_rect(*r))
                     .unwrap_or_default();
-                let items = DELAYS
-                    .iter()
-                    .map(|&d| MenuItem::new(d + 1, delay_label(d)).checked(d == self.delay))
-                    .collect();
+                let items =
+                    DELAYS.iter().map(|&d| MenuItem::new(d + 1, delay_label(d)).checked(d == self.delay)).collect();
                 self.tip = None;
                 let chosen = show_menu(hwnd, anchor, items, self.pal, self.dpi);
                 force_foreground(hwnd);

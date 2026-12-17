@@ -81,8 +81,7 @@ pub fn save(img: &Image, path: &Path) -> io::Result<()> {
             let mut rgba = img.to_rgba8();
             let mut f = BufWriter::new(File::create(path)?);
             {
-                let mut enc =
-                    gif::Encoder::new(&mut f, img.width as u16, img.height as u16, &[]).map_err(other)?;
+                let mut enc = gif::Encoder::new(&mut f, img.width as u16, img.height as u16, &[]).map_err(other)?;
                 let frame = gif::Frame::from_rgba_speed(img.width as u16, img.height as u16, &mut rgba, 10);
                 enc.write_frame(&frame).map_err(other)?;
             }

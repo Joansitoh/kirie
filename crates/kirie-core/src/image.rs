@@ -54,11 +54,7 @@ impl Image {
     /// Composites the image over an opaque background colour.
     pub fn flatten(&self, bg: Color) -> Image {
         let b = bg.with_alpha(255).premul();
-        Image {
-            width: self.width,
-            height: self.height,
-            pixels: self.pixels.iter().map(|&p| over(b, p)).collect(),
-        }
+        Image { width: self.width, height: self.height, pixels: self.pixels.iter().map(|&p| over(b, p)).collect() }
     }
 
     /// Straight-alpha RGBA bytes.
@@ -140,8 +136,7 @@ impl Image {
                     }
                 }
                 let n = n.max(1);
-                out.pixels[(ty * tw + tx) as usize] =
-                    ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+                out.pixels[(ty * tw + tx) as usize] = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
             }
         }
         out

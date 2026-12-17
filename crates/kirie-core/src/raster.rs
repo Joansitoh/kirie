@@ -63,12 +63,7 @@ impl Rect {
         if o.is_empty() {
             return *self;
         }
-        Rect::from_ltrb(
-            self.x.min(o.x),
-            self.y.min(o.y),
-            self.right().max(o.right()),
-            self.bottom().max(o.bottom()),
-        )
+        Rect::from_ltrb(self.x.min(o.x), self.y.min(o.y), self.right().max(o.right()), self.bottom().max(o.bottom()))
     }
 
     pub fn inflate(&self, d: i32) -> Rect {
@@ -388,16 +383,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Stroke drawn on the inside of the rounded rectangle.
-    pub fn stroke_round_rect(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        t: f32,
-        color: Color,
-    ) {
+    pub fn stroke_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, color: Color) {
         let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         self.fill_cov(bbox_f(x, y, x + w, y + h), color, |px, py| {
             let d = sd_round_rect(px, py, cx, cy, hw, hh, r);
@@ -570,11 +556,7 @@ impl Mask {
         let (dx, dy) = (x1 - x0, y1 - y0);
         let len2 = dx * dx + dy * dy;
         self.apply(bb, |px, py| {
-            let t = if len2 > 0.0 {
-                (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let t = if len2 > 0.0 { (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
             let (cx, cy) = (x0 + dx * t, y0 + dy * t);
             let qx = (px - cx).abs() - hw;
             let qy = (py - cy).abs() - hh;
@@ -610,9 +592,7 @@ impl Mask {
 
     pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) -> Rect {
         let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
-        self.apply(bbox_f(x, y, x + w, y + h), |px, py| {
-            cov_from_sd(sd_round_rect(px, py, cx, cy, hw, hh, r))
-        })
+        self.apply(bbox_f(x, y, x + w, y + h), |px, py| cov_from_sd(sd_round_rect(px, py, cx, cy, hw, hh, r)))
     }
 
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, t: f32) -> Rect {

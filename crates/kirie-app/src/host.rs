@@ -25,12 +25,10 @@ use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetSystemMetrics,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, PostMessageW,
-    PostQuitMessage, RegisterWindowMessageW, SendMessageW, SetTimer, ShowWindow, HICON,
-    IDC_ARROW, SM_CXSMICON, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW,
-    WS_OVERLAPPED,
+    AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SendMessageW, SetTimer,
+    ShowWindow, HICON, IDC_ARROW, SM_CXSMICON, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 use crate::{autostart, hotkey, toast};
@@ -414,12 +412,7 @@ fn run_snip(source: Source, mode: Option<SnipMode>) {
         hide_for_capture(h);
     }
     let s = settings::current();
-    let opts = Options {
-        mode: mode.unwrap_or(s.mode),
-        delay: s.delay,
-        palette: current_palette(),
-        show_delay: true,
-    };
+    let opts = Options { mode: mode.unwrap_or(s.mode), delay: s.delay, palette: current_palette(), show_delay: true };
     let outcome = kirie_overlay::select(&opts);
     SNIPPING.with(|s| s.set(false));
     match outcome {

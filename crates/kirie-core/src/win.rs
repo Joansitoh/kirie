@@ -7,9 +7,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, StretchDIBits,
-    MonitorFromPoint, MonitorFromWindow, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
+    MonitorFromWindow, SelectObject, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -17,11 +17,10 @@ use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW, MessageBoxW,
-    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, TranslateMessage, CREATESTRUCTW,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, MB_ICONERROR, MB_OK, MSG, WM_NCCREATE,
-    WM_NCDESTROY, WNDCLASSEXW,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
+    GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW, MessageBoxW, RegisterClassExW, SetForegroundWindow,
+    SetWindowLongPtrW, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, MB_ICONERROR,
+    MB_OK, MSG, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
 };
 
 use crate::raster::{Canvas, Rect};
@@ -116,12 +115,7 @@ pub trait WindowProc: 'static {
     fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT>;
 }
 
-unsafe extern "system" fn wndproc<T: WindowProc>(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc<T: WindowProc>(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = lp as *const CREATESTRUCTW;
         if !cs.is_null() {
@@ -281,6 +275,11 @@ unsafe fn monitor_rects(m: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> (Rect
     (rect_from_win(&mi.rcWork), rect_from_win(&mi.rcMonitor))
 }
 
+// --- Messages missing from (or scattered across) the bindings ------------------------------
+
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const WM_NCMOUSELEAVE: u32 = 0x02A2;
+
 // --- DWM -------------------------------------------------------------------------------------
 
 pub const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
@@ -356,21 +355,7 @@ pub fn draw_pixels(hdc: HDC, dx: i32, dy: i32, px: &[u32], pw: i32, ph: i32) {
     unsafe {
         let mut bmi: BITMAPINFO = zeroed();
         bmi.bmiHeader = bitmap_header(pw, ph);
-        StretchDIBits(
-            hdc,
-            dx,
-            dy,
-            pw,
-            ph,
-            0,
-            0,
-            pw,
-            ph,
-            px.as_ptr() as *const c_void,
-            &bmi,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
+        StretchDIBits(hdc, dx, dy, pw, ph, 0, 0, pw, ph, px.as_ptr() as *const c_void, &bmi, DIB_RGB_COLORS, SRCCOPY);
     }
 }
 

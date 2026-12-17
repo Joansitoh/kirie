@@ -14,14 +14,13 @@ use kirie_core::{Image, Rect};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC,
-    GetMonitorInfoW, ReleaseDC, SelectObject, CAPTUREBLT, HDC, HMONITOR, MONITORINFO, SRCCOPY,
+    BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW,
+    ReleaseDC, SelectObject, CAPTUREBLT, HDC, HMONITOR, MONITORINFO, SRCCOPY,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetSystemMetrics, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
-    GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    WS_EX_TRANSPARENT,
+    EnumWindows, GetSystemMetrics, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
 };
 
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;

@@ -156,14 +156,10 @@ impl Settings {
                 }
                 "start_with_windows" => s.start_with_windows = parse_bool(v).unwrap_or(s.start_with_windows),
                 "mode" => s.mode = SnipMode::parse(v).unwrap_or(s.mode),
-                "delay" => {
-                    s.delay = v.parse::<u32>().ok().filter(|d| DELAYS.contains(d)).unwrap_or(s.delay)
-                }
+                "delay" => s.delay = v.parse::<u32>().ok().filter(|d| DELAYS.contains(d)).unwrap_or(s.delay),
                 "pen_color" => s.pen_color = Color::parse_hex(v).unwrap_or(s.pen_color),
                 "pen_size" => s.pen_size = v.parse::<u32>().map(|w| w.clamp(1, 48)).unwrap_or(s.pen_size),
-                "highlighter_color" => {
-                    s.highlighter_color = Color::parse_hex(v).unwrap_or(s.highlighter_color)
-                }
+                "highlighter_color" => s.highlighter_color = Color::parse_hex(v).unwrap_or(s.highlighter_color),
                 "highlighter_size" => {
                     s.highlighter_size = v.parse::<u32>().map(|w| w.clamp(2, 64)).unwrap_or(s.highlighter_size)
                 }

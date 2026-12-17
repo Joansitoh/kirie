@@ -14,11 +14,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, PostMessageW,
-    PostQuitMessage, ShowWindow, TranslateMessage, CS_DROPSHADOW, HICON, ICONINFO, IDC_ARROW, MSG,
-    SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CreateIconIndirect, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, PostMessageW, PostQuitMessage,
+    ShowWindow, TranslateMessage, CS_DROPSHADOW, HICON, ICONINFO, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE,
+    WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
+    WM_PAINT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::icons::{self, Icon};
@@ -27,9 +26,9 @@ use crate::raster::{Canvas, Color, Rect};
 use crate::text::{Align, TextRenderer, NORMAL};
 use crate::theme::Palette;
 use crate::win::{
-    create_dib, create_window, dp, dpf, dwm_set, force_foreground, monitor_of_point, set_corners,
-    set_dark_mode, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR,
-    DWMWCP_ROUND,
+    WM_MOUSELEAVE,
+    create_dib, create_window, dp, dpf, dwm_set, force_foreground, monitor_of_point, set_corners, set_dark_mode,
+    x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND,
 };
 
 // --- Drawing helpers -------------------------------------------------------------------------
@@ -494,7 +493,8 @@ impl PopupContent for Menu {
             let h = if it.separator { dp(9.0, dpi) } else { dp(32.0, dpi) };
             if !it.separator {
                 let (tw, _) = text.measure(&it.text, fs, NORMAL);
-                let (sw, _) = if it.shortcut.is_empty() { (0, 0) } else { text.measure(&it.shortcut, dp(12.0, dpi), NORMAL) };
+                let (sw, _) =
+                    if it.shortcut.is_empty() { (0, 0) } else { text.measure(&it.shortcut, dp(12.0, dpi), NORMAL) };
                 let extra = if sw > 0 { sw + dp(24.0, dpi) } else { 0 };
                 w = w.max(lead + tw + extra + dp(20.0, dpi));
             }
@@ -538,7 +538,14 @@ impl PopupContent for Menu {
                 if it.checked && (it.icon.is_some() || it.swatch.is_some()) {
                     // Selection pill like Windows 11 list views.
                     let ph = dpf(16.0, dpi);
-                    c.fill_round_rect(r.x as f32, r.y as f32 + (r.h as f32 - ph) / 2.0, dpf(3.0, dpi), ph, dpf(1.5, dpi), pal.accent);
+                    c.fill_round_rect(
+                        r.x as f32,
+                        r.y as f32 + (r.h as f32 - ph) / 2.0,
+                        dpf(3.0, dpi),
+                        ph,
+                        dpf(1.5, dpi),
+                        pal.accent,
+                    );
                 }
                 tx = r.x + dp(40.0, dpi);
             }

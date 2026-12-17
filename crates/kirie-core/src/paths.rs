@@ -8,9 +8,7 @@ use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Pictures, FOLDERID_Screenshots, SHGetKnownFolderPath, KF_FLAG_CREATE,
-};
+use windows_sys::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots, SHGetKnownFolderPath, KF_FLAG_CREATE};
 
 use crate::win::from_wide_ptr;
 
@@ -55,8 +53,5 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    (2..10_000)
-        .map(|i| dir.join(format!("{stem} ({i}).{ext}")))
-        .find(|p| !p.exists())
-        .unwrap_or(first)
+    (2..10_000).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(|p| !p.exists()).unwrap_or(first)
 }

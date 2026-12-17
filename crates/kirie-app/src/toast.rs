@@ -12,18 +12,18 @@ use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::button_bg;
 use kirie_core::win::{
-    create_window, dp, dpf, dwm_set, rect_from_win, set_corners, set_dark_mode, x_lparam,
-    y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND,
+    WM_MOUSELEAVE,
+    create_window, dp, dpf, dwm_set, rect_from_win, set_corners, set_dark_mode, x_lparam, y_lparam, BackBuffer,
+    WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND,
 };
 use kirie_core::{Canvas, Color, Image, Rect};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsWindow, KillTimer, PostMessageW, SetTimer, ShowWindow, CS_DROPSHADOW,
-    IDC_HAND, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSELEAVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetClientRect, IsWindow, KillTimer, PostMessageW, SetTimer, ShowWindow, CS_DROPSHADOW, IDC_HAND, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_HIDE: usize = 1;
