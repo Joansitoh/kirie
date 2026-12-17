@@ -29,15 +29,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, MessageBoxW, PostMessageW,
-    SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HCURSOR, HTCAPTION, HTCLIENT, HTMAXBUTTON,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-    IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO, NCCALCSIZE_PARAMS,
-    SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED,
-    WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER,
-    WS_OVERLAPPEDWINDOW,
+    DefWindowProcW, GetClientRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor,
+    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HCURSOR, HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES,
+    MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE,
+    WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::actions;
@@ -749,7 +749,14 @@ impl Editor {
         let pal = self.pal;
         let cy = area.y + area.h / 2;
         let isz = dpf(48.0, d);
-        icons::draw(c, Icon::Scissors, (area.x + area.w / 2) as f32 - isz / 2.0, cy as f32 - isz - dpf(24.0, d), isz, pal.text_secondary);
+        icons::draw(
+            c,
+            Icon::Scissors,
+            (area.x + area.w / 2) as f32 - isz / 2.0,
+            cy as f32 - isz - dpf(24.0, d),
+            isz,
+            pal.text_secondary,
+        );
         let r1 = Rect::new(area.x + dp(16.0, d), cy, area.w - dp(32.0, d), dp(28.0, d));
         self.text.draw(c, s.empty_title, r1, dp(16.0, d), SEMIBOLD, pal.text, Align::Center);
         let r2 = Rect::new(r1.x, r1.bottom() + dp(4.0, d), r1.w, dp(22.0, d));
@@ -885,7 +892,14 @@ impl Editor {
                         let label = settings.delay.to_string();
                         let bw = dp(14.0, d);
                         let badge = Rect::new(ir.right() - bw + dp(2.0, d), r.y + dp(4.0, d), bw, bw);
-                        c.fill_round_rect(badge.x as f32, badge.y as f32, bw as f32, bw as f32, bw as f32 / 2.0, pal.accent);
+                        c.fill_round_rect(
+                            badge.x as f32,
+                            badge.y as f32,
+                            bw as f32,
+                            bw as f32,
+                            bw as f32 / 2.0,
+                            pal.accent,
+                        );
                         self.text.draw(c, &label, badge, dp(10.0, d), NORMAL, pal.on_accent, Align::Center);
                     }
                 }
@@ -1535,7 +1549,8 @@ impl Editor {
                 self.ruler = if self.ruler.is_some() { None } else { Some(Ruler::new(cx, cy, self.dpi)) };
             }
             Guide::Protractor => {
-                self.protractor = if self.protractor.is_some() { None } else { Some(Protractor::new(cx, cy, self.dpi)) };
+                self.protractor =
+                    if self.protractor.is_some() { None } else { Some(Protractor::new(cx, cy, self.dpi)) };
             }
         }
         invalidate(hwnd);

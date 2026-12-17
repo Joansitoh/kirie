@@ -39,25 +39,25 @@ impl Ruler {
         (self.angle.cos(), self.angle.sin())
     }
 
-    pub fn to_local(&self, x: f32, y: f32) -> (f32, f32) {
+    pub fn local_of(&self, x: f32, y: f32) -> (f32, f32) {
         let (c, s) = self.axes();
         let (dx, dy) = (x - self.cx, y - self.cy);
         (dx * c + dy * s, -dx * s + dy * c)
     }
 
-    pub fn from_local(&self, u: f32, v: f32) -> (f32, f32) {
+    pub fn point_at(&self, u: f32, v: f32) -> (f32, f32) {
         let (c, s) = self.axes();
         (self.cx + u * c - v * s, self.cy + u * s + v * c)
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        let (u, v) = self.to_local(x, y);
+        let (u, v) = self.local_of(x, y);
         u.abs() <= self.len / 2.0 && v.abs() <= self.width / 2.0
     }
 
     /// If `(x, y)` is close to one of the long edges, returns that edge's local `v`.
     pub fn edge_near(&self, x: f32, y: f32, tol: f32) -> Option<f32> {
-        let (u, v) = self.to_local(x, y);
+        let (u, v) = self.local_of(x, y);
         if u.abs() > self.len / 2.0 + tol {
             return None;
         }
@@ -66,9 +66,9 @@ impl Ruler {
 
     /// Projects a point onto the edge `v = edge`.
     pub fn project(&self, x: f32, y: f32, edge: f32, ink_radius: f32) -> (f32, f32) {
-        let (u, _) = self.to_local(x, y);
+        let (u, _) = self.local_of(x, y);
         let off = if edge < 0.0 { -ink_radius } else { ink_radius };
-        self.from_local(u.clamp(-self.len / 2.0, self.len / 2.0), edge + off)
+        self.point_at(u.clamp(-self.len / 2.0, self.len / 2.0), edge + off)
     }
 
     pub fn bounds(&self) -> Rect {
@@ -87,13 +87,14 @@ impl Ruler {
         let me = *self;
         let mut m = Mask::new(self.bounds());
         m.apply(self.bounds(), |px, py| {
-            let (u, v) = me.to_local(px, py);
+            let (u, v) = me.local_of(px, py);
             let d = (u.abs() - hl).max(v.abs() - hw);
             (0.5 - d).clamp(0.0, 1.0)
         });
         c.blend_mask(&m, body_color(pal));
         // Outline.
-        let corners = [self.from_local(-hl, -hw), self.from_local(hl, -hw), self.from_local(hl, hw), self.from_local(-hl, hw)];
+        let corners =
+            [self.point_at(-hl, -hw), self.point_at(hl, -hw), self.point_at(hl, hw), self.point_at(-hl, hw)];
         for i in 0..4 {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
             c.line(a.0, a.1, b.0, b.1, 1.0, pal.control_border);
@@ -112,8 +113,8 @@ impl Ruler {
                 dpf(5.0, dpi)
             };
             for (edge, dir) in [(-hw, 1.0), (hw, -1.0)] {
-                let a = self.from_local(u, edge);
-                let b = self.from_local(u, edge + dir * l);
+                let a = self.point_at(u, edge);
+                let b = self.point_at(u, edge + dir * l);
                 c.line(a.0, a.1, b.0, b.1, 1.0, tc);
             }
         }
@@ -198,8 +199,8 @@ mod tests {
     fn ruler_local_roundtrip() {
         let mut r = Ruler::new(100.0, 50.0, 96);
         r.rotate_by(30.0);
-        let (u, v) = r.to_local(130.0, 70.0);
-        let (x, y) = r.from_local(u, v);
+        let (u, v) = r.local_of(130.0, 70.0);
+        let (x, y) = r.point_at(u, v);
         assert!((x - 130.0).abs() < 1e-3 && (y - 70.0).abs() < 1e-3);
     }
 

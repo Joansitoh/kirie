@@ -20,8 +20,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     PD_RETURNDC, PRINTDLGW,
 };
 use windows_sys::Win32::UI::Shell::{
-    DragFinish, DragQueryFileW, SHOpenWithDialog, ShellExecuteW, HDROP, OAIF_ALLOW_REGISTRATION, OAIF_EXEC,
-    OPENASINFO,
+    DragFinish, DragQueryFileW, SHOpenWithDialog, ShellExecuteW, HDROP, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 

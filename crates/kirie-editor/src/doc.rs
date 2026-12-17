@@ -130,7 +130,15 @@ pub struct Document {
 impl Document {
     pub fn new(base: Image) -> Self {
         let committed = base.pixels.clone();
-        Document { base, strokes: Vec::new(), committed, undo: Vec::new(), redo: Vec::new(), version: 0, saved_version: 0 }
+        Document {
+            base,
+            strokes: Vec::new(),
+            committed,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            version: 0,
+            saved_version: 0,
+        }
     }
 
     pub fn width(&self) -> u32 {

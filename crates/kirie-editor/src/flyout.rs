@@ -95,7 +95,14 @@ impl PopupContent for InkFlyout {
         for (i, r) in self.swatches.iter().enumerate() {
             let (cx, cy) = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
             if self.hover == Some(i) {
-                c.fill_round_rect(r.x as f32 + 2.0, r.y as f32 + 2.0, r.w as f32 - 4.0, r.h as f32 - 4.0, dpf(4.0, dpi), pal.hover);
+                c.fill_round_rect(
+                    r.x as f32 + 2.0,
+                    r.y as f32 + 2.0,
+                    r.w as f32 - 4.0,
+                    r.h as f32 - 4.0,
+                    dpf(4.0, dpi),
+                    pal.hover,
+                );
             }
             let col = self.colors[i];
             c.fill_circle(cx, cy, dpf(12.0, dpi), col);
