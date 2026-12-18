@@ -12,12 +12,12 @@ use kirie_core::hotkey::{self as hk, Hotkey};
 use kirie_core::i18n::{lang, t, Lang, LangSetting};
 use kirie_core::settings::{self, GifQuality, NamePattern, Settings, ShotFormat, VideoCopy};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
-use kirie_core::update::{self, State as UpdateState};
 use kirie_core::theme::{current_palette, Palette, ThemeMode};
 use kirie_core::ui::{
     back_arrow, button_bg, chevron, hyperlink, radio, show_menu, slider, slider_value, standard_button, toggle,
     MenuItem,
 };
+use kirie_core::update::{self, State as UpdateState};
 use kirie_core::win::{defer, dp, dpf, wide};
 use kirie_core::{paths, Canvas, Color, Rect, VERSION};
 

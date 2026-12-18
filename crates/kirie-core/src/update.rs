@@ -417,10 +417,7 @@ mod tests {
         let two = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
         assert_eq!(hex(&sha256(two)), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
         // The length field spills into a second block at 56 bytes.
-        assert_eq!(
-            hex(&sha256(&[b'a'; 56])),
-            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
-        );
+        assert_eq!(hex(&sha256(&[b'a'; 56])), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
         // Many blocks.
         assert_eq!(
             hex(&sha256(&vec![b'a'; 1_000_000])),
@@ -431,7 +428,9 @@ mod tests {
     #[test]
     fn versions_are_strict() {
         assert_eq!(parse_version("0.2.2"), Some((0, 2, 2)));
-        for bad in ["", "1", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta", "+1.2.3", "1..3", "1.2.x", "1.2.3 ", "9999999.0.0"] {
+        for bad in
+            ["", "1", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta", "+1.2.3", "1..3", "1.2.x", "1.2.3 ", "9999999.0.0"]
+        {
             assert_eq!(parse_version(bad), None, "{bad:?}");
         }
         assert!(is_newer("0.10.0", "0.9.9"));
@@ -467,7 +466,10 @@ mod tests {
 
     #[test]
     fn staged_files_sit_next_to_the_executable() {
-        assert_eq!(sibling(Path::new(r"C:\Apps\Kirie\kirie.exe"), ".new"), PathBuf::from(r"C:\Apps\Kirie\kirie.exe.new"));
+        assert_eq!(
+            sibling(Path::new(r"C:\Apps\Kirie\kirie.exe"), ".new"),
+            PathBuf::from(r"C:\Apps\Kirie\kirie.exe.new")
+        );
     }
 
     #[test]
