@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use kirie_core::hotkey::{Hotkey, VK_SNAPSHOT};
 use kirie_core::i18n::{set_lang, t};
@@ -18,7 +19,7 @@ use kirie_core::win::{
     class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
-use kirie_core::{appname, clipboard, encode, paths, Color, Image, Rect, SnipMode};
+use kirie_core::{appname, clipboard, encode, paths, update, Color, Image, Rect, SnipMode};
 use kirie_overlay::{Options, Outcome};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
@@ -42,6 +43,8 @@ pub const WM_HOOK_RECORD: u32 = WM_APP + 4;
 pub const WM_HOOK_TEXT: u32 = WM_APP + 5;
 /// The text of a text capture is ready ([`kirie_editor::take_text`]).
 const WM_TEXT_DONE: u32 = WM_APP + 6;
+/// The update check changed state; posted by its thread so the open pages repaint.
+const WM_UPDATE: u32 = WM_APP + 7;
 
 const HOTKEY_SNIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -49,6 +52,13 @@ const HOTKEY_TEXT: i32 = 3;
 const HOTKEY_PRTSC: i32 = 4;
 const TIMER_DELAY: usize = 10;
 const TIMER_THEME: usize = 11;
+const TIMER_UPDATE: usize = 12;
+/// First update check after start-up, so it never competes with the launch.
+const UPDATE_FIRST_MS: u32 = 30_000;
+/// Time between checks while Kirie keeps running.
+const UPDATE_EVERY_MS: u32 = 6 * 60 * 60 * 1000;
+/// The host window, readable from the update thread (the thread-local [`HOST`] is not).
+static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 const COPYDATA_MAGIC: usize = 0x4B49_5249; // "KIRI"
 const HOST_CLASS: &str = "Kirie.Host";
 
@@ -194,13 +204,19 @@ const MENU_SETTINGS: u32 = 3;
 const MENU_QUIT: u32 = 4;
 const MENU_RECORD: u32 = 5;
 const MENU_TEXT: u32 = 6;
+const MENU_UPDATE: u32 = 7;
 const RECORD_RED: Color = Color::hex(0xE81123);
 
 fn tray_menu(hwnd: HWND) {
     let s = t();
     let cur = settings::current();
     let keys = |on: bool, k: Hotkey| if on && k.is_valid() { k.display() } else { String::new() };
-    let items = vec![
+    let mut items = Vec::new();
+    if let update::State::Ready(version) = update::state() {
+        items.push(MenuItem::new(MENU_UPDATE, &strings::s().tray_update.replace("{0}", &version)).icon(Icon::Check));
+        items.push(MenuItem::separator());
+    }
+    items.extend([
         MenuItem::new(MENU_NEW, s.tray_new.split('\t').next().unwrap_or(s.tray_new))
             .icon(Icon::Scissors)
             .shortcut(&keys(cur.hotkey_win_shift_s, cur.snip_keys)),
@@ -214,7 +230,7 @@ fn tray_menu(hwnd: HWND) {
         MenuItem::new(MENU_SETTINGS, s.tray_settings).icon(Icon::Settings),
         MenuItem::separator(),
         MenuItem::new(MENU_QUIT, s.tray_quit).icon(Icon::Close),
-    ];
+    ]);
     let mut pt = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut pt) };
     let anchor = Rect::new(pt.x, pt.y, 1, 1);
@@ -224,8 +240,27 @@ fn tray_menu(hwnd: HWND) {
         Some(MENU_TEXT) => request_text(),
         Some(MENU_OPEN) => open_main(),
         Some(MENU_SETTINGS) => kirie_editor::open_settings(),
+        Some(MENU_UPDATE) => defer(restart_for_update),
         Some(MENU_QUIT) => quit(),
         _ => {}
+    }
+}
+
+/// Runs from the update thread whenever the update state changes.
+fn update_changed() {
+    let h = HOST_HWND.load(Ordering::Relaxed) as HWND;
+    if !h.is_null() {
+        unsafe {
+            PostMessageW(h, WM_UPDATE, 0, 0);
+        }
+    }
+}
+
+/// Installs the downloaded update and starts the new version in place of this process.
+fn restart_for_update() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if update::apply_staged(&exe).is_ok() && update::relaunch(&exe, &["--background".to_string()]) {
+        quit();
     }
 }
 
@@ -263,6 +298,10 @@ impl WindowProc for Host {
                 defer(request_text);
                 Some(0)
             }
+            WM_UPDATE => {
+                kirie_editor::refresh_all();
+                Some(0)
+            }
             WM_TEXT_DONE => {
                 if let Some(result) = kirie_editor::take_text() {
                     defer(move || text_done(result));
@@ -285,6 +324,9 @@ impl WindowProc for Host {
                     }
                 } else if wp == TIMER_THEME {
                     kirie_editor::refresh_all();
+                } else if wp == TIMER_UPDATE && settings::current().auto_update {
+                    update::check();
+                    unsafe { SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None) };
                 }
                 Some(0)
             }
@@ -379,6 +421,15 @@ fn on_settings_changed(old: &Settings, new: &Settings) {
     if old.start_with_windows != new.start_with_windows {
         autostart::set(new.start_with_windows);
     }
+    if old.auto_update != new.auto_update {
+        let h = host();
+        if new.auto_update {
+            update::check();
+            unsafe { SetTimer(h, TIMER_UPDATE, UPDATE_EVERY_MS, None) };
+        } else {
+            unsafe { KillTimer(h, TIMER_UPDATE) };
+        }
+    }
     if old.language != new.language {
         set_lang(new.language.resolve());
     }
@@ -419,6 +470,11 @@ pub fn run(cmd: Command) -> i32 {
         autostart::set(true);
     }
     settings::set_on_change(on_settings_changed);
+    HOST_HWND.store(hwnd as isize, Ordering::Relaxed);
+    update::set_hooks(update_changed, restart_for_update);
+    if s.auto_update {
+        unsafe { SetTimer(hwnd, TIMER_UPDATE, UPDATE_FIRST_MS, None) };
+    }
     kirie_editor::set_callbacks(kirie_editor::Callbacks {
         new_snip: |from| {
             let src = Source::Editor(from as isize);

@@ -12,6 +12,7 @@ use kirie_core::hotkey::{self as hk, Hotkey};
 use kirie_core::i18n::{lang, t, Lang, LangSetting};
 use kirie_core::settings::{self, GifQuality, NamePattern, Settings, ShotFormat, VideoCopy};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
+use kirie_core::update::{self, State as UpdateState};
 use kirie_core::theme::{current_palette, Palette, ThemeMode};
 use kirie_core::ui::{
     back_arrow, button_bg, chevron, hyperlink, radio, show_menu, slider, slider_value, standard_button, toggle,
@@ -128,6 +129,7 @@ enum Key {
     SaveEdits,
     ShotPointer,
     RecordPointer,
+    AutoUpdate,
 }
 
 impl Key {
@@ -149,6 +151,7 @@ impl Key {
             Key::SaveEdits => &mut s.save_edits,
             Key::ShotPointer => &mut s.shot_pointer,
             Key::RecordPointer => &mut s.record_pointer,
+            Key::AutoUpdate => &mut s.auto_update,
         }
     }
 
@@ -367,6 +370,19 @@ impl Link {
     }
 }
 
+/// What the update row of the About section says, and whether clicking it does something.
+fn update_label() -> (String, bool) {
+    let es = strings::s();
+    match update::state() {
+        UpdateState::Idle => (es.upd_check.to_string(), true),
+        UpdateState::Checking => (es.upd_checking.to_string(), false),
+        UpdateState::UpToDate => (es.upd_uptodate.to_string(), true),
+        UpdateState::Downloading(v) => (es.upd_downloading.replace("{0}", &v), false),
+        UpdateState::Ready(v) => (es.upd_ready.replace("{0}", &v), true),
+        UpdateState::Failed => (es.upd_failed.to_string(), true),
+    }
+}
+
 /// Interactive targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
@@ -379,6 +395,8 @@ enum Hit {
     Theme(ThemeMode),
     Lang(LangSetting),
     Link(Link),
+    /// "Check for updates" / "Restart to update", depending on [`update::state`].
+    Update,
     /// The key caps of a shortcut: click to record a new one.
     Keys(Action),
     VideoCopy(VideoCopy),
@@ -415,6 +433,8 @@ enum Kind {
     AboutTitle,
     Version,
     Copyright,
+    /// The update row under the version.
+    Update,
     Link(Link),
     /// Expander child: a list setting with a drop-down button.
     Choice(Choice),
@@ -937,6 +957,7 @@ impl SettingsPage {
         b.keys_card(es.keys_text, es.keys_text_desc, Key::HkText, Action::Text, keys_w[2]);
         b.toggle_card(s.hk_prt, s.hk_prt_desc, Key::HkPrt);
         b.toggle_card(s.startup, s.startup_desc, Key::Startup);
+        b.toggle_card(es.auto_update, es.auto_update_desc, Key::AutoUpdate);
         b.gap(SECTION_GAP - CARD_GAP);
 
         b.section(s.sec_appearance);
@@ -959,6 +980,14 @@ impl SettingsPage {
         b.push(Rect::new(ax, b.y, aw, line), Kind::AboutTitle);
         b.y += d(32.0);
         b.push(Rect::new(ax, b.y, aw, line), Kind::Version);
+        b.y += d(32.0);
+        let (label, clickable) = update_label();
+        let lw = measure(&label, d(14.0), NORMAL);
+        let r = Rect::new(ax, b.y, lw + 1, line);
+        b.push(r, Kind::Update);
+        if clickable {
+            b.hits.push((r.inflate(d(2.0)), Hit::Update));
+        }
         b.y += d(32.0);
         b.push(Rect::new(ax, b.y, aw, line), Kind::Copyright);
         b.y += d(38.0);
@@ -1072,6 +1101,7 @@ impl SettingsPage {
             Hit::VideoCopy(v) => settings::update(|s| s.video_copy = v),
             Hit::Gif(q) => settings::update(|s| s.gif_quality = q),
             Hit::Link(l) => shell_open(owner, l.url()),
+            Hit::Update => update::activate(),
             Hit::ChangeFolder(f) => defer(move || change_folder(owner, f)),
             Hit::ResetFolder(f) => settings::update(|s| f.set(s, String::new())),
             Hit::Choice(c) => {
@@ -1351,6 +1381,15 @@ impl SettingsPage {
                 Kind::Link(l) => {
                     let hover = self.hover == Some(Hit::Link(l));
                     hyperlink(c, text, (r.x, r.y, r.h), l.label(), fs, pal, hover);
+                }
+                Kind::Update => {
+                    let (label, clickable) = update_label();
+                    if clickable {
+                        let hover = self.hover == Some(Hit::Update);
+                        hyperlink(c, text, (r.x, r.y, r.h), &label, fs, pal, hover);
+                    } else {
+                        text.draw(c, &label, r, fs, NORMAL, pal.text_secondary, Align::Left);
+                    }
                 }
             }
         }
