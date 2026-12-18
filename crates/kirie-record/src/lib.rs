@@ -123,11 +123,7 @@ pub fn save_as(owner: HWND, temp: &Path) -> Option<PathBuf> {
 
 /// Opens the video with the default player.
 pub fn play(path: &Path) {
-    let op = wide("open");
-    let file = wide(&path.display().to_string());
-    unsafe {
-        ShellExecuteW(null_mut(), op.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL);
-    }
+    kirie_core::win::shell_default(null_mut(), &path.display().to_string());
 }
 
 /// Opens Explorer with the video selected.
@@ -142,9 +138,5 @@ pub fn reveal(path: &Path) {
 
 /// Opens a folder in Explorer.
 pub fn open_folder(dir: &Path) {
-    let op = wide("open");
-    let file = wide(&dir.display().to_string());
-    unsafe {
-        ShellExecuteW(null_mut(), op.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL);
-    }
+    kirie_core::win::open_folder(null_mut(), dir);
 }

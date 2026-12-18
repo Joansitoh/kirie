@@ -32,6 +32,34 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Runs the default action of a file, folder or URL, like a double-click in Explorer. Returns
+/// `false` when Windows could not.
+pub fn shell_default(owner: HWND, target: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file = wide(target);
+    let r = unsafe { ShellExecuteW(owner, null(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    r as isize > 32
+}
+
+/// Opens a folder in the user's file manager.
+///
+/// Uses the folder's default action instead of the "open" verb: an empty
+/// `HKCU\Software\Classes\Directory\shell\open` key, which some programs leave behind, hides
+/// that verb and makes `ShellExecute("open")` fail with `SE_ERR_NOASSOC` while double-clicks
+/// still work. Falls back to starting Explorer on the folder.
+pub fn open_folder(owner: HWND, dir: &std::path::Path) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let dir = dir.display().to_string();
+    if !shell_default(owner, &dir) {
+        let op = wide("open");
+        let exe = wide("explorer.exe");
+        let args = wide(&format!("\"{dir}\""));
+        unsafe { ShellExecuteW(owner, op.as_ptr(), exe.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL) };
+    }
+}
+
 /// Reads a NUL-terminated UTF-16 string.
 pub unsafe fn from_wide_ptr(p: *const u16) -> String {
     if p.is_null() {

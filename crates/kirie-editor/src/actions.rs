@@ -200,11 +200,7 @@ pub fn reveal(owner: HWND, path: &Path) {
 
 /// Opens a folder in File Explorer.
 pub fn open_folder(owner: HWND, dir: &Path) {
-    let op = wide("open");
-    let path = wide(&dir.display().to_string());
-    unsafe {
-        ShellExecuteW(owner, op.as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
-    }
+    kirie_core::win::open_folder(owner, dir);
 }
 
 /// First file of a `WM_DROPFILES` drop.
