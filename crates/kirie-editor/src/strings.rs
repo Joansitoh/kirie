@@ -53,6 +53,24 @@ pub struct EdStrings {
     pub action_snip: &'static str,
     pub action_record: &'static str,
     pub action_text: &'static str,
+    /// Opens the folder picker for the screenshots or recordings folder.
+    pub change_folder: &'static str,
+    /// Goes back to the default folder.
+    pub reset_folder: &'static str,
+    pub name_pattern: &'static str,
+    /// "{0}" is a sample file name.
+    pub name_example: &'static str,
+    pub pattern_classic: &'static str,
+    pub pattern_compact: &'static str,
+    pub pattern_app: &'static str,
+    /// Stands for the application name in the file name example.
+    pub sample_app: &'static str,
+    pub shot_format: &'static str,
+    pub shot_format_desc: &'static str,
+    pub monthly_folders: &'static str,
+    pub monthly_folders_desc: &'static str,
+    pub save_edits: &'static str,
+    pub save_edits_desc: &'static str,
 }
 
 static ES: EdStrings = EdStrings {
@@ -103,6 +121,20 @@ static ES: EdStrings = EdStrings {
     action_snip: "Recortar",
     action_record: "Grabar la pantalla",
     action_text: "Captura de texto",
+    change_folder: "Cambiar…",
+    reset_folder: "Restablecer",
+    name_pattern: "Nombre de archivo",
+    name_example: "Ejemplo: {0}",
+    pattern_classic: "Prefijo, fecha y hora",
+    pattern_compact: "Solo fecha y hora",
+    pattern_app: "Prefijo, aplicación y fecha",
+    sample_app: "Aplicación",
+    shot_format: "Formato de imagen",
+    shot_format_desc: "Formato de las capturas guardadas automáticamente",
+    monthly_folders: "Organizar en carpetas por mes",
+    monthly_folders_desc: "Las capturas y grabaciones se guardan en una subcarpeta por mes (AAAA-MM)",
+    save_edits: "Guardar las ediciones automáticamente",
+    save_edits_desc: "Las anotaciones de una captura guardada automáticamente se guardan en el mismo archivo",
 };
 
 static EN: EdStrings = EdStrings {
@@ -154,6 +186,20 @@ static EN: EdStrings = EdStrings {
     action_snip: "Snip",
     action_record: "Record the screen",
     action_text: "Text capture",
+    change_folder: "Change…",
+    reset_folder: "Reset",
+    name_pattern: "File name",
+    name_example: "Example: {0}",
+    pattern_classic: "Prefix, date and time",
+    pattern_compact: "Date and time only",
+    pattern_app: "Prefix, app and date",
+    sample_app: "App",
+    shot_format: "Image format",
+    shot_format_desc: "Format of automatically saved screenshots",
+    monthly_folders: "Organize into monthly folders",
+    monthly_folders_desc: "Screenshots and recordings go into a subfolder per month (YYYY-MM)",
+    save_edits: "Save edits automatically",
+    save_edits_desc: "Annotations on an automatically saved screenshot are saved to the same file",
 };
 
 /// Current string table.

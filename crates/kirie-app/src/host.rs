@@ -11,14 +11,14 @@ use std::ptr::{null, null_mut};
 use kirie_core::hotkey::{Hotkey, VK_SNAPSHOT};
 use kirie_core::i18n::{set_lang, t};
 use kirie_core::icons::{self, Icon};
-use kirie_core::settings::{self, Settings};
+use kirie_core::settings::{self, NamePattern, Settings};
 use kirie_core::theme::current_palette;
 use kirie_core::ui::{hicon_from_image, show_menu, MenuItem};
 use kirie_core::win::{
     class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
-use kirie_core::{clipboard, encode, paths, Color, Image, Rect, SnipMode};
+use kirie_core::{appname, clipboard, encode, paths, Color, Image, Rect, SnipMode};
 use kirie_overlay::{Options, Outcome};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
@@ -567,6 +567,9 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
         hide_for_capture(h);
     }
     let s = settings::current();
+    // Named after the application in front before the overlay takes over.
+    let app = if s.name_pattern == NamePattern::WithApp && !text { appname::foreground_app() } else { None };
+    paths::set_capture_app(app);
     // A text capture is always an immediate area snip and leaves the snip preferences alone.
     let opts = Options {
         mode: mode.unwrap_or(s.mode),
@@ -683,9 +686,21 @@ fn open_from_toast(image: Image, path: Option<PathBuf>) {
     }
 }
 
+/// Saves a snip to the screenshots folder with the configured name, format and subfolder.
 fn auto_save(image: &Image) -> Option<PathBuf> {
-    let dir = paths::screenshots_dir();
-    let stem = paths::timestamp_name(t().file_prefix);
-    let path = paths::unique_path(&dir, &stem, "png");
-    encode::save(image, &path).ok().map(|_| path)
+    let ext = settings::current().shot_format.extension();
+    let stem = paths::auto_name(t().file_prefix);
+    let path = paths::unique_path(&paths::auto_save_dir(paths::Media::Screenshot), &stem, ext);
+    let saved = match encode::save(image, &path) {
+        Ok(()) => Some(path),
+        // A custom folder that stopped accepting files: use the default one.
+        Err(_) => {
+            let path = paths::unique_path(&paths::default_dir(paths::Media::Screenshot), &stem, ext);
+            encode::save(image, &path).ok().map(|_| path)
+        }
+    };
+    if let Some(p) = &saved {
+        paths::mark_auto_saved(p);
+    }
+    saved
 }

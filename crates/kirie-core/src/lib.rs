@@ -4,8 +4,9 @@
 //! * [`text`]: GDI-backed glyph rendering into the rasterizer.
 //! * [`icons`]: Kirie's own vector icon set and logo.
 //! * [`theme`], [`i18n`], [`settings`]: look, language and persisted preferences.
-//! * [`win`], [`clipboard`], [`encode`], [`paths`]: Win32 plumbing.
+//! * [`win`], [`clipboard`], [`encode`], [`paths`], [`appname`]: Win32 plumbing.
 
+pub mod appname;
 pub mod clipboard;
 pub mod encode;
 pub mod hotkey;

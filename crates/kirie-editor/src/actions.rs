@@ -215,3 +215,34 @@ pub fn dropped_file(hdrop: HDROP) -> Option<PathBuf> {
         }
     }
 }
+
+/// The modern "Select folder" dialog, opened at `initial`. Returns the chosen file-system folder,
+/// or `None` when cancelled.
+pub fn pick_folder(owner: HWND, initial: &Path) -> Option<PathBuf> {
+    unsafe { try_pick_folder(owner, initial).ok().flatten() }
+}
+
+unsafe fn try_pick_folder(owner: HWND, initial: &Path) -> windows::core::Result<Option<PathBuf>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+    let options = dialog.GetOptions()?;
+    dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+    let start = wide(&initial.display().to_string());
+    if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(start.as_ptr()), None) {
+        let _ = dialog.SetFolder(&item);
+    }
+    if dialog.Show(Some(windows::Win32::Foundation::HWND(owner))).is_err() {
+        // Cancelled.
+        return Ok(None);
+    }
+    let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+    let path = kirie_core::win::from_wide_ptr(name.0);
+    CoTaskMemFree(Some(name.0 as *const c_void));
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}

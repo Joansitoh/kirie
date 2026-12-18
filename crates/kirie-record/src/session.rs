@@ -294,8 +294,12 @@ fn begin_recording() {
     let Some((region, out, bar, shared)) = with(|s| (s.region, s.out, s.bar, s.shared.clone())) else { return };
     let auto_save = kirie_core::settings::current().record_auto_save;
     with(|s| s.auto_save = auto_save);
-    let dir = if auto_save { crate::recordings_dir() } else { crate::temp_dir() };
-    let stem = kirie_core::paths::timestamp_name(s().file_prefix);
+    let dir = if auto_save {
+        kirie_core::paths::auto_save_dir(kirie_core::paths::Media::Recording)
+    } else {
+        crate::temp_dir()
+    };
+    let stem = kirie_core::paths::auto_name(s().file_prefix);
     let path = kirie_core::paths::unique_path(&dir, &stem, "mp4");
     shared.set(CMD_RUN);
     let job = Job { region, out_w: out.0, out_h: out.1, path, shared, notify: bar as isize, msg: WM_RECORD_DONE };

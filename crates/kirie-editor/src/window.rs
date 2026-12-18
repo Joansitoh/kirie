@@ -550,6 +550,8 @@ impl Editor {
     // --- Document ------------------------------------------------------------------------------
 
     fn load(&mut self, hwnd: HWND, img: Image, path: Option<PathBuf>) {
+        // Edits of the snip being replaced go back to its file first.
+        self.save_edits();
         self.page = None;
         self.doc = Some(Document::new(img));
         self.path = path;
@@ -2066,6 +2068,22 @@ impl Editor {
         if let Some(doc) = &self.doc {
             clipboard::copy_image(hwnd, &doc.flatten());
         }
+        self.save_edits();
+    }
+
+    /// With "Save edits automatically" on, writes the annotated image back over the file it was
+    /// automatically saved to (same name and format). Returns `true` when it was written.
+    fn save_edits(&mut self) -> bool {
+        let Some(doc) = self.doc.as_mut() else { return false };
+        let Some(path) = self.path.as_ref() else { return false };
+        if !doc.dirty() || !settings::current().save_edits || !paths::is_auto_saved(path) {
+            return false;
+        }
+        if encode::save(&doc.flatten(), path).is_err() {
+            return false;
+        }
+        doc.saved_version = doc.version;
+        true
     }
 
     fn suggested_name(&self) -> String {
@@ -2578,7 +2596,8 @@ impl WindowProc for Editor {
                 if self.force_close {
                     return None;
                 }
-                let dirty = self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false);
+                // Edits of an automatically saved snip are written back without asking.
+                let dirty = self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false) && !self.save_edits();
                 if dirty && settings::current().ask_save {
                     defer(move || confirm_close(hwnd));
                     return Some(0);
