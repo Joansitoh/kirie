@@ -503,7 +503,15 @@ impl VideoView {
             let x = l.video.x + (l.video.w - fw) / 2;
             let y = l.video.y + (l.video.h - fh) / 2;
             c.copy_from(&f.pixels, fw, fh, x, y);
-            c.stroke_round_rect(x as f32 - 1.0, y as f32 - 1.0, fw as f32 + 2.0, fh as f32 + 2.0, 0.0, 1.0, pal.divider);
+            c.stroke_round_rect(
+                x as f32 - 1.0,
+                y as f32 - 1.0,
+                fw as f32 + 2.0,
+                fh as f32 + 2.0,
+                0.0,
+                1.0,
+                pal.divider,
+            );
             // Big play button over a paused video.
             if !self.status.playing && self.seeking.is_none() {
                 let (cx, cy) = (x as f32 + fw as f32 / 2.0, y as f32 + fh as f32 / 2.0);
@@ -626,10 +634,8 @@ fn copy_made(hwnd: HWND, target: Target, path: &Path) -> Option<String> {
 /// type (1 MP4, 2 GIF, 3 light MP4). Run it outside the window procedure (it pumps messages).
 pub fn ask_save(owner: HWND, stem: &str, index: u32) -> Option<(PathBuf, u32)> {
     let s = vs();
-    let filter = format!(
-        "{} (*.mp4)\0*.mp4\0{} (*.gif)\0*.gif\0{} (*.mp4)\0*.mp4\0",
-        s.mp4_files, s.gif_files, s.small_files
-    );
+    let filter =
+        format!("{} (*.mp4)\0*.mp4\0{} (*.gif)\0*.gif\0{} (*.mp4)\0*.mp4\0", s.mp4_files, s.gif_files, s.small_files);
     let filter_w = wide(&filter);
     let suggested = if index == 3 { format!("{stem} (720p)") } else { stem.to_string() };
     let mut buf = vec![0u16; 4096];

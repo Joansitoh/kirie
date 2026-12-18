@@ -52,7 +52,8 @@ impl Playback {
     /// `msg` is posted to `notify` whenever a new frame or status is ready.
     pub fn open(path: PathBuf, view: (u32, u32), notify: HWND, msg: u32) -> Playback {
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { status: Mutex::new(Status::default()), frame: Mutex::new(None), full: Mutex::new(None) });
+        let shared =
+            Arc::new(Shared { status: Mutex::new(Status::default()), frame: Mutex::new(None), full: Mutex::new(None) });
         let worker = Worker { shared: shared.clone(), notify: notify as isize, msg, view };
         std::thread::spawn(move || worker.run(path, rx));
         Playback { tx, shared }

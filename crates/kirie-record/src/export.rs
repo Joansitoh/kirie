@@ -99,7 +99,8 @@ impl Job {
 
 /// Starts converting `src` into `dest`. `msg` is posted to `notify` when it ends.
 pub fn start(src: PathBuf, dest: PathBuf, target: Target, notify: HWND, msg: u32) -> Job {
-    let shared = Arc::new(Shared { progress: AtomicU32::new(0), cancel: AtomicBool::new(false), result: Mutex::new(None) });
+    let shared =
+        Arc::new(Shared { progress: AtomicU32::new(0), cancel: AtomicBool::new(false), result: Mutex::new(None) });
     let job = Job { target, dest: dest.clone(), shared: shared.clone() };
     let notify = notify as isize;
     std::thread::spawn(move || {
