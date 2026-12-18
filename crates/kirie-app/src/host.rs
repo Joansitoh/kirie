@@ -701,7 +701,8 @@ fn auto_save(image: &Image) -> Option<PathBuf> {
 
 /// Pins a snip on screen: where it was captured when it is the last snip, else at the cursor.
 pub fn pin_snip(image: Image) {
-    let origin = LAST_SNIP_RECT.with(|r| r.get())
+    let origin = LAST_SNIP_RECT
+        .with(|r| r.get())
         .filter(|r| r.w == image.width as i32 && r.h == image.height as i32)
         .map(|r| (r.x, r.y));
     kirie_editor::pin(image, origin);

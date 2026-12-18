@@ -33,9 +33,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, KillTimer, PostMessageW,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_DROPSHADOW,
     GWL_EXSTYLE, IDC_SIZEALL, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::actions;
@@ -117,10 +117,7 @@ pub fn next_opacity(cur: u32, notches: i32) -> u32 {
 
 /// Window size of an `iw`×`ih` image shown at `zoom`.
 fn scaled_size(iw: u32, ih: u32, zoom: f32) -> (i32, i32) {
-    (
-        ((iw as f32 * zoom).round() as i32).max(MIN_SIDE),
-        ((ih as f32 * zoom).round() as i32).max(MIN_SIDE),
-    )
+    (((iw as f32 * zoom).round() as i32).max(MIN_SIDE), ((ih as f32 * zoom).round() as i32).max(MIN_SIDE))
 }
 
 struct Pin {
