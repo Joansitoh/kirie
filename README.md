@@ -22,10 +22,12 @@ snipping workflow in a single, tiny executable that starts instantly and stays o
 
 - **Instant.** No runtime, no web view, no GPU device to spin up: the overlay is on screen a few
   milliseconds after you press the shortcut.
-- **Light.** One self-contained `kirie.exe` of roughly a megabyte, idling at a few MB of RAM in
-  the tray.
+- **Light.** One self-contained `kirie.exe` of 1.5 MB, idling at about 11 MB of RAM in the tray
+  (see [Kirie vs. Snipping Tool](#kirie-vs-the-windows-snipping-tool)).
 - **Familiar.** Same modes, shortcuts and flow as the built-in Windows 11 snipping experience,
   with a Fluent look (Mica, rounded corners, light/dark themes).
+- **A bit more.** Your own global shortcuts, a shortcut that copies the text of an area,
+  recordings copied as GIFs of any length or as a light MP4, and finer auto-save options.
 - **Private.** Everything happens locally. No telemetry, no network access.
 
 ## Install
@@ -75,10 +77,16 @@ Prefer a manual install? Grab `kirie.exe` from the
 |---|---|
 | **Snipping modes** | Rectangle, window, full screen (all monitors) and freeform |
 | **Overlay** | Frozen, dimmed copy of every monitor; per-monitor DPI aware; floating toolbar with modes, delay (none / 3 / 5 / 10 s) and close; <kbd>Esc</kbd> cancels |
-| **Shortcuts** | Global <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> (intercepted when Windows owns it) and optional <kbd>Print Screen</kbd> |
-| **After a snip** | Copied to the clipboard (bitmap + PNG with transparency), optionally saved to *Pictures › Screenshots*, preview notification that opens the editor |
-| **Editor** | Ballpoint pen, highlighter, stroke eraser, ruler and protractor, image crop, zoom, undo/redo, save as PNG / JPEG / GIF, copy, open with, print, drag & drop |
-| **Settings** | Auto copy, auto save, ask to save, multiple windows, snip outline (color & thickness), notification, light / dark / system theme, Spanish / English, start with Windows |
+| **Shortcuts** | Global <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> (intercepted when Windows owns it) and optional <kbd>Print Screen</kbd>; snip, record and text-capture shortcuts can be re-recorded in settings |
+| **Text capture** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>: select an area and its text (Windows OCR) lands on the clipboard instead of the image; a QR code in the area is decoded and its link offered |
+| **After a snip** | Copied to the clipboard (bitmap + PNG with transparency), optionally auto-saved, preview notification that opens the editor |
+| **Editor** | Ballpoint pen, highlighter, shapes (line, arrow, rectangle, ellipse), stroke eraser, ruler and protractor, image crop, zoom, undo/redo, save as PNG / JPEG / GIF, copy, share, open with, print, drag & drop |
+| **Text actions** | OCR of the snip with selectable text, copy all, and *quick redact* of e-mail addresses and phone numbers |
+| **Pin to screen** | <kbd>Ctrl</kbd>+<kbd>T</kbd> floats the snip above every window; drag to move, wheel to zoom, <kbd>Ctrl</kbd>+wheel for opacity, right-click to copy, save or reopen it |
+| **Screen recording** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>: pick an area, 3-2-1 countdown, pause / resume, H.264 MP4 (no audio yet); opens in the built-in player when done |
+| **Video formats** | **Copy** puts an animated GIF on the clipboard (pastes as a file in chats and browsers); the arrow next to it offers GIF, the original MP4, a light 720p MP4 or the current frame, and *Save as* GIF / light MP4. GIF quality: small (10 fps, 480 px), balanced (15 fps, 800 px) or high (24 fps, 1280 px) |
+| **Auto-save** | Separate folders for snips and recordings (change, reset, open), file-name patterns (prefix + date, compact, with the app name), PNG or JPEG, monthly sub-folders, and saving later edits back into the auto-saved file |
+| **Settings** | Auto copy, ask to save, multiple windows, snip outline (color & thickness), notification, light / dark / system theme, Spanish / English, start with Windows |
 | **Look** | Fluent design: Mica title bar, rounded corners, accent color, original icon set drawn in code |
 
 ### Keyboard shortcuts
@@ -86,18 +94,24 @@ Prefer a manual install? Grab `kirie.exe` from the
 | Shortcut | Action |
 |---|---|
 | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | New snip (anywhere) |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | New screen recording |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | Capture text (OCR) to the clipboard |
 | <kbd>Print Screen</kbd> | New snip (when enabled in settings) |
 | <kbd>Esc</kbd> | Cancel the snip / crop |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> | New snip from the editor |
-| <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open an image |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open an image or video |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save as |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the snip (with annotations) |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the snip (with annotations) — or the recording, as GIF by default |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Print |
-| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Crop |
-| <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> | Zoom in / out / fit |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Show / hide the ruler |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd> | Pin the snip to the screen |
+| <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> / <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in / out / fit / 100 % |
 | <kbd>Ctrl</kbd>+mouse wheel | Zoom at the pointer |
 | Mouse wheel over ruler / protractor | Rotate the ruler / resize the protractor |
+| <kbd>Space</kbd>, <kbd>←</kbd> / <kbd>→</kbd>, <kbd>Home</kbd> / <kbd>End</kbd> | Player: play / pause, seek ±5 s, start / end |
+
+The three global shortcuts can be changed (or turned off) in *Settings › Shortcuts*.
 
 ### Command line
 
@@ -105,11 +119,89 @@ Prefer a manual install? Grab `kirie.exe` from the
 kirie.exe                 open the editor (and keep Kirie in the tray)
 kirie.exe --snip[=mode]   start a snip: rect | window | full | freeform
 kirie.exe --background    start in the tray only (used by "Start with Windows")
+kirie.exe --record        start a screen recording
+kirie.exe --text          capture text from an area to the clipboard
 kirie.exe --settings      open the settings window
-kirie.exe <image>         open a PNG / JPEG / GIF in the editor
+kirie.exe <file>          open a PNG / JPEG / GIF in the editor, or an MP4 in the player
 ```
 
 A second launch forwards its command to the running instance.
+
+## Kirie vs. the Windows Snipping Tool
+
+Kirie is not a fork or a wrapper: it is a from-scratch reimplementation of the same workflow.
+Here is how the two compare on the same machine.
+
+### Resource usage
+
+| | Kirie 0.2 | Snipping Tool 11.2610 |
+|---|---:|---:|
+| Cold start to a visible window | **≈ 0.1 s** | ≈ 0.53 s |
+| Editor open, empty — working set | **17.2 MB** | 138.6 MB |
+| Editor open, empty — private memory | **4.0 MB** | 93.3 MB |
+| Editor with a snip open — working set | **23.6 MB** | — |
+| Waiting in the background for the shortcut | 11.1 MB (1.9 MB private) | 0 MB¹ |
+| Processes | 1 | 1 |
+
+¹ The Snipping Tool is launched on demand by Windows itself, so it has no process of its own
+while closed. Kirie is a normal app, so it keeps a small tray process alive to own its shortcuts.
+
+### Disk space
+
+| | Kirie 0.2 | Snipping Tool 11.2610 |
+|---|---:|---:|
+| Application | **1.5 MB** (1 file) | 584.5 MB (338 files) |
+| Required frameworks | none | ≈ 152 MB² |
+| **Total** | **1.5 MB** | **≈ 736 MB** |
+
+² Windows App Runtime (120.1 MB), WinUI 2.8 (16.0 MB) and the VC++ UWP runtimes (15.7 MB).
+They are shared with other Store apps, so not all of it is the Snipping Tool's alone.
+
+That is roughly **8× less memory** with the editor open and **~490× less disk**.
+
+### Features
+
+| Feature | Kirie | Snipping Tool |
+|---|:---:|:---:|
+| Rectangle, window, full-screen and freeform snips | ✅ | ✅ |
+| Snip delay (3 / 5 / 10 s) | ✅ | ✅ |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> and <kbd>Print Screen</kbd> | ✅ | ✅ |
+| Pen, highlighter, eraser, ruler, protractor, crop | ✅ | ✅ |
+| Shapes and arrows | ✅ | ✅ |
+| Text actions (OCR) and quick redact | ✅ | ✅ |
+| Copy text from an area without keeping the snip | ✅ | ✅ |
+| QR code detection | ✅ | ✅ |
+| Pin a snip on top of every window | ✅ | ✅ |
+| Share, open with, print | ✅ | ✅ |
+| Auto-save, with a folder of your choice | ✅ | ✅ |
+| Screen recording (MP4) | ✅ | ✅ |
+| Copy a recording to the clipboard | ✅ GIF or MP4, your choice | ✅ |
+| Animated GIF from a recording | ✅ any length, 3 quality levels | ✅ first 30 s |
+| Light 720p MP4 export, copy a single frame | ✅ | — |
+| **Custom** global shortcuts, any key combination | ✅ | — |
+| A global shortcut straight to text capture | ✅ | — |
+| File-name patterns, JPEG auto-save, monthly folders | ✅ | — |
+| Save later edits back into the auto-saved file | ✅ | — |
+| Record system audio and microphone | — | ✅ |
+| Trim a video | — | ✅ |
+| Emoji stamps, color picker | — | ✅ |
+| Copy a table from OCR | — | ✅ |
+| HDR color correction | — | ✅ |
+| Edit in Paint / Clipchamp | — | ✅ |
+| Portable single `.exe`, no Store needed | ✅ | — |
+
+<details>
+<summary>How these numbers were measured</summary>
+
+Windows 11 (build 26200), same session, same PC. Snipping Tool 11.2610.23.0 from the Microsoft
+Store; Kirie 0.2 release build from CI. Memory is `WorkingSet64` and `PrivateMemorySize64` from
+`Get-Process` about 10 seconds after the window appeared, with nothing else done in the app. Start
+time is from process launch until its main window is visible. Disk sizes are the sum of the files
+in each package's install folder (`Get-AppxPackage`) and the size of `kirie.exe`. The feature list
+for the Snipping Tool comes from its settings page and its resource strings in that version. Your numbers will vary
+with hardware, display scaling and Windows version.
+
+</details>
 
 ## Building from source
 
@@ -135,17 +227,19 @@ flowchart LR
         host["Host window<br/>tray · IPC · settings store"]
         hk["Shortcuts<br/>RegisterHotKey / LL hook"]
         toast["Notification card"]
-        settingsw["Settings window"]
     end
     overlay["kirie-overlay<br/>selection overlay"]
     capture["kirie-capture<br/>monitors · windows · BitBlt"]
-    editor["kirie-editor<br/>ink · crop · zoom · save/print"]
+    record["kirie-record<br/>recording · player · GIF / MP4 export"]
+    editor["kirie-editor<br/>ink · shapes · OCR · pin · player · settings"]
     core["kirie-core<br/>raster · text · icons · theme<br/>i18n · settings · clipboard · codecs"]
 
     hk --> host --> overlay --> capture
     host --> toast --> editor
     host --> editor
-    overlay & capture & editor & app --> core
+    host --> record --> editor
+    editor --> record
+    overlay & capture & editor & record & app --> core
 ```
 
 ```mermaid
@@ -166,8 +260,12 @@ sequenceDiagram
 ### Design decisions
 
 - **`windows-sys` + Win32, no UI framework.** All windows are plain Win32 windows. Raw bindings
-  compile fast, add no runtime and keep the binary small; COM/WinRT layers are not needed for the
-  core features.
+  compile fast, add no runtime and keep the binary small. The `windows` crate is used only where
+  Windows offers no plain C API: OCR (`Windows.Media.Ocr`), the share sheet and Media Foundation.
+- **Media Foundation for video.** Recordings are H.264 MP4 encoded by the codec that ships with
+  Windows, and the player and exporters decode them with the same API, so no FFmpeg is bundled.
+  GIFs store only the part of each frame that changed and merge identical frames, which keeps a
+  typical screen recording in the tens of kilobytes per second.
 - **GDI capture.** One `BitBlt` of the composed desktop is enough for still screenshots and is
   faster to start than Desktop Duplication or `Windows.Graphics.Capture`, which need a D3D device
   (tens of milliseconds and megabytes of RAM per snip).
@@ -186,16 +284,23 @@ sequenceDiagram
 | [`kirie-core`](crates/kirie-core) | Image type, rasterizer, text, icons, theme, i18n, settings, clipboard, PNG/JPEG/GIF, Win32 helpers, popups |
 | [`kirie-capture`](crates/kirie-capture) | Monitors (with DPI), visible window list (DWM frame bounds), desktop capture |
 | [`kirie-overlay`](crates/kirie-overlay) | Selection overlay and toolbar |
-| [`kirie-editor`](crates/kirie-editor) | Editor window, document model with undo/redo, ink, crop, zoom |
-| [`kirie-app`](crates/kirie-app) | `kirie.exe`: entry point, single instance, tray, shortcuts, notification, settings |
+| [`kirie-record`](crates/kirie-record) | Screen recording, H.264 encoder and decoder, player, GIF and light-MP4 export |
+| [`kirie-editor`](crates/kirie-editor) | Editor window, document model with undo/redo, ink, shapes, crop, zoom, OCR and redact, QR, pin, video player, settings page |
+| [`kirie-app`](crates/kirie-app) | `kirie.exe`: entry point, single instance, tray, global shortcuts, notification |
 
 ## Roadmap
 
-- [ ] Screen recording (video snips)
-- [ ] Windows share sheet (`DataTransferManager`) for the *Share* button
-- [ ] Text actions (OCR) and redaction
+- [x] Screen recording, player and GIF / MP4 export
+- [x] Windows share sheet for the *Share* button
+- [x] Text actions (OCR) and quick redact
+- [x] Shapes and arrows
+- [x] Custom shortcuts and a text-capture shortcut
+- [x] Pin to screen, QR codes
+- [x] Configurable auto-save
+- [ ] Audio in recordings (system and microphone)
+- [ ] Trim recordings before exporting
 - [ ] Keyboard-only selection in the overlay
-- [ ] Shapes and arrows, emoji stamps
+- [ ] Emoji stamps, color picker
 - [ ] HDR-aware capture
 - [ ] Signed releases and a `winget` manifest
 
