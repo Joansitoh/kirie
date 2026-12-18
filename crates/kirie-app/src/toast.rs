@@ -40,10 +40,21 @@ pub type OnOpen = fn(Image, Option<PathBuf>);
 pub type OnOpenText = fn(Image);
 
 enum Kind {
-    Snip { image: Option<Image>, path: Option<PathBuf>, copied: bool, on_open: OnOpen },
-    Video { path: PathBuf },
+    Snip {
+        image: Option<Image>,
+        path: Option<PathBuf>,
+        copied: bool,
+        on_open: OnOpen,
+    },
+    Video {
+        path: PathBuf,
+    },
     /// Text capture: the recognized text (`None` when nothing was found) and its snip.
-    Text { text: Option<String>, image: Option<Image>, on_open: OnOpenText },
+    Text {
+        text: Option<String>,
+        image: Option<Image>,
+        on_open: OnOpenText,
+    },
 }
 
 struct Toast {

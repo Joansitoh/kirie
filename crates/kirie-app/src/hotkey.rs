@@ -145,8 +145,7 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 
 /// Installs or removes the hook depending on whether anything needs it.
 fn update_hook() {
-    let need = !CAPTURE.load(Ordering::Relaxed).is_null()
-        || SLOT_KEY.iter().any(|k| k.load(Ordering::Relaxed) != 0);
+    let need = !CAPTURE.load(Ordering::Relaxed).is_null() || SLOT_KEY.iter().any(|k| k.load(Ordering::Relaxed) != 0);
     let current = HOOK.load(Ordering::Relaxed);
     unsafe {
         if need && current.is_null() {
