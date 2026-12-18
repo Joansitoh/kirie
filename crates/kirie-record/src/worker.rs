@@ -65,6 +65,8 @@ pub struct Job {
     pub out_w: u32,
     pub out_h: u32,
     pub path: PathBuf,
+    /// Draw the mouse pointer into every frame.
+    pub pointer: bool,
     pub shared: Arc<Shared>,
     /// Window that receives `msg` when the thread is done.
     pub notify: isize,
@@ -112,7 +114,7 @@ fn record(job: &Job) -> WorkerResult {
         Ok(e) => e,
         Err(e) => return WorkerResult::Failed(e.message()),
     };
-    let Some(mut grab) = Grabber::new(job.region, job.out_w as i32, job.out_h as i32) else {
+    let Some(mut grab) = Grabber::new(job.region, job.out_w as i32, job.out_h as i32, job.pointer) else {
         return WorkerResult::Failed("CreateDIBSection".into());
     };
     if grab.frame().len() < enc.frame_bytes() {
@@ -231,12 +233,14 @@ struct Grabber {
     src: Rect,
     w: i32,
     h: i32,
+    /// Draw the mouse pointer on top of every frame.
+    pointer: bool,
     /// Hotspot of the last pointer shape seen.
     cursor: Option<(HCURSOR, i32, i32)>,
 }
 
 impl Grabber {
-    fn new(src: Rect, w: i32, h: i32) -> Option<Grabber> {
+    fn new(src: Rect, w: i32, h: i32, pointer: bool) -> Option<Grabber> {
         unsafe {
             let screen = GetDC(null_mut());
             if screen.is_null() {
@@ -264,7 +268,7 @@ impl Grabber {
                 SetStretchBltMode(mem, HALFTONE);
                 SetBrushOrgEx(mem, 0, 0, null_mut());
             }
-            Some(Grabber { screen, mem, bmp, old, bits: bits as *mut u8, src, w, h, cursor: None })
+            Some(Grabber { screen, mem, bmp, old, bits: bits as *mut u8, src, w, h, pointer, cursor: None })
         }
     }
 
@@ -272,7 +276,7 @@ impl Grabber {
         self.w != self.src.w || self.h != self.src.h
     }
 
-    /// Copies the current screen contents of the region (plus the pointer) into the DIB.
+    /// Copies the current screen contents of the region (plus the pointer, if wanted) into the DIB.
     fn grab(&mut self) {
         let s = self.src;
         unsafe {
@@ -282,7 +286,9 @@ impl Grabber {
             } else {
                 BitBlt(self.mem, 0, 0, self.w, self.h, self.screen, s.x, s.y, SRCCOPY);
             }
-            self.draw_cursor();
+            if self.pointer {
+                self.draw_cursor();
+            }
             GdiFlush();
         }
     }

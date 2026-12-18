@@ -126,6 +126,8 @@ enum Key {
     Startup,
     Monthly,
     SaveEdits,
+    ShotPointer,
+    RecordPointer,
 }
 
 impl Key {
@@ -145,6 +147,8 @@ impl Key {
             Key::Startup => &mut s.start_with_windows,
             Key::Monthly => &mut s.monthly_folders,
             Key::SaveEdits => &mut s.save_edits,
+            Key::ShotPointer => &mut s.shot_pointer,
+            Key::RecordPointer => &mut s.record_pointer,
         }
     }
 
@@ -898,6 +902,7 @@ impl SettingsPage {
         b.gap(CARD_GAP);
         b.toggle_card(s.ask_save, "", Key::AskSave);
         b.toggle_card(s.multi_windows, s.multi_windows_desc, Key::Multi);
+        b.toggle_card(es.shot_pointer, es.shot_pointer_desc, Key::ShotPointer);
         b.card(s.outline, "", Some(Key::Outline), Some(Exp::Outline));
         if is_open(Exp::Outline) {
             b.outline();
@@ -912,6 +917,7 @@ impl SettingsPage {
             b.folder(Folder::Recs, Folder::Recs.is_custom(&st));
         }
         b.gap(CARD_GAP);
+        b.toggle_card(es.record_pointer, es.record_pointer_desc, Key::RecordPointer);
         let vs = video::vs();
         b.card(vs.copy_setting, vs.copy_setting_desc, None, Some(Exp::VideoCopy));
         if is_open(Exp::VideoCopy) {

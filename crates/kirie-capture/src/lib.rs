@@ -15,12 +15,13 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW,
-    ReleaseDC, SelectObject, CAPTUREBLT, HDC, HMONITOR, MONITORINFO, SRCCOPY,
+    GetObjectW, ReleaseDC, SelectObject, BITMAP, CAPTUREBLT, HDC, HMONITOR, MONITORINFO, SRCCOPY,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetSystemMetrics, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
+    DrawIconEx, EnumWindows, GetCursorInfo, GetIconInfo, GetSystemMetrics, GetWindowLongW, GetWindowRect, IsIconic,
+    IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, GWL_EXSTYLE, ICONINFO, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
 };
 
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
@@ -119,6 +120,102 @@ pub fn capture(r: Rect) -> Option<Image> {
     }
 }
 
+/// The mouse pointer as it looked over a capture: the screen pixels it covers with the pointer
+/// painted on top.
+///
+/// `BitBlt` never captures the pointer, so a snip that should include it gets it pasted on the
+/// final image. The frozen screenshot the overlay shows stays free of it (the real pointer is
+/// right there while selecting).
+pub struct Pointer {
+    /// Where the patch sits, in screen coordinates.
+    rect: Rect,
+    patch: Image,
+}
+
+impl Pointer {
+    /// Paints the pointer onto `img`, whose top-left corner is at screen position `at`. Pixels
+    /// that are fully transparent (outside a freeform cut) stay that way.
+    pub fn paste(&self, img: &mut Image, at: (i32, i32)) {
+        let area = self.rect.intersect(&Rect::new(at.0, at.1, img.width as i32, img.height as i32));
+        if area.is_empty() {
+            return;
+        }
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let src = self.patch.pixels[((y - self.rect.y) * self.rect.w + (x - self.rect.x)) as usize];
+                let dst = &mut img.pixels[((y - at.1) as usize) * img.width as usize + (x - at.0) as usize];
+                if *dst >> 24 != 0 {
+                    *dst = src;
+                }
+            }
+        }
+    }
+}
+
+/// Renders the pointer over `shot`, a capture whose top-left corner is at screen position
+/// `origin`. `None` when the pointer is hidden or outside the capture.
+pub fn pointer_over(shot: &Image, origin: (i32, i32)) -> Option<Pointer> {
+    unsafe {
+        let mut ci: CURSORINFO = zeroed();
+        ci.cbSize = size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut ci) == 0 || ci.flags & CURSOR_SHOWING == 0 || ci.hCursor.is_null() {
+            return None;
+        }
+        let mut ii: ICONINFO = zeroed();
+        if GetIconInfo(ci.hCursor, &mut ii) == 0 {
+            return None;
+        }
+        // Size of the shape: the colour bitmap, or for black-and-white pointers the mask, which
+        // holds the AND and XOR masks one above the other.
+        let (bmp, mono) = if ii.hbmColor.is_null() { (ii.hbmMask, true) } else { (ii.hbmColor, false) };
+        let mut bm: BITMAP = zeroed();
+        let got = GetObjectW(bmp, size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as *mut c_void);
+        let (w, h) = if got == 0 { (32, 32) } else { (bm.bmWidth, if mono { bm.bmHeight / 2 } else { bm.bmHeight }) };
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask);
+        }
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor);
+        }
+        let full = Rect::new(ci.ptScreenPos.x - ii.xHotspot as i32, ci.ptScreenPos.y - ii.yHotspot as i32, w, h);
+        let area = full.intersect(&Rect::new(origin.0, origin.1, shot.width as i32, shot.height as i32));
+        if area.is_empty() {
+            return None;
+        }
+
+        let mdc = CreateCompatibleDC(null_mut());
+        let (dib, bits) = create_dib(area.w, area.h);
+        if mdc.is_null() || dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            if !mdc.is_null() {
+                DeleteDC(mdc);
+            }
+            return None;
+        }
+        let old = SelectObject(mdc, dib);
+        let n = (area.w * area.h) as usize;
+        {
+            let px = std::slice::from_raw_parts_mut(bits, n);
+            for y in 0..area.h {
+                let s = ((area.y - origin.1 + y) as usize) * shot.width as usize + (area.x - origin.0) as usize;
+                let d = (y as usize) * area.w as usize;
+                px[d..d + area.w as usize].copy_from_slice(&shot.pixels[s..s + area.w as usize]);
+            }
+        }
+        DrawIconEx(mdc, full.x - area.x, full.y - area.y, ci.hCursor, 0, 0, 0, null_mut(), DI_NORMAL);
+        GdiFlush();
+        let drawn = std::slice::from_raw_parts(bits as *const u32, n);
+        let pixels = drawn.iter().map(|p| p | 0xFF00_0000).collect();
+        let patch = Image { width: area.w as u32, height: area.h as u32, pixels };
+        SelectObject(mdc, old);
+        DeleteObject(dib);
+        DeleteDC(mdc);
+        Some(Pointer { rect: area, patch })
+    }
+}
+
 unsafe extern "system" fn window_cb(hwnd: HWND, data: LPARAM) -> i32 {
     let out = &mut *(data as *mut Vec<WindowInfo>);
     if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
@@ -167,6 +264,26 @@ pub fn window_at(windows: &[WindowInfo], x: i32, y: i32) -> Option<WindowInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_paste_keeps_cut_out_pixels_transparent() {
+        let mut patch = Image::new(2, 1);
+        patch.pixels = vec![0xFF11_2233, 0xFF44_5566];
+        let p = Pointer { rect: Rect::new(10, 20, 2, 1), patch };
+        // A 4x2 snip whose corner is at screen (9, 20); its pixel at x = 10 was cut away.
+        let mut img = Image::new(4, 2);
+        img.pixels = vec![0xFF00_0000, 0, 0xFF00_0000, 0xFF00_0000, 0xFF00_0000, 0, 0, 0];
+        p.paste(&mut img, (9, 20));
+        assert_eq!(img.pixels[0], 0xFF00_0000);
+        assert_eq!(img.pixels[1], 0, "transparent pixels stay transparent");
+        assert_eq!(img.pixels[2], 0xFF44_5566);
+        assert_eq!(img.pixels[3], 0xFF00_0000, "outside the patch");
+        // A snip that doesn't reach the pointer is left alone.
+        let mut far = Image::filled(3, 3, kirie_core::Color::hex(0x112233));
+        let before = far.clone();
+        p.paste(&mut far, (100, 100));
+        assert_eq!(far, before);
+    }
 
     #[test]
     fn window_hit_test_uses_z_order() {
