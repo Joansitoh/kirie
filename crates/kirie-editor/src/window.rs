@@ -679,7 +679,7 @@ impl Editor {
         let by = (row - bh) / 2;
         let mut lx = dp(16.0, d);
         let (tw, _) = self.text.measure(t().new_snip, dp(14.0, d), NORMAL);
-        let nw = (dp(12.0, d) + dp(16.0, d) + dp(10.0, d) + tw + dp(16.0, d)).max(dp(89.0, d));
+        let nw = (dp(12.0, d) + dp(16.0, d) + dp(8.0, d) + tw + dp(12.0, d)).max(dp(89.0, d));
         self.items.push(Item { cmd: Cmd::New, rect: Rect::new(lx, by, nw, bh), kind: Kind::New });
         lx += nw + dp(16.0, d);
         let half = dp(38.0, d);
@@ -1188,7 +1188,7 @@ impl Editor {
                     c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.control_border);
                     let ir = Rect::new(r.x + dp(12.0, d), r.y, dp(16.0, d), r.h);
                     icons::draw_centered(c, Icon::Plus, ir, dpf(14.0, d), pal.accent);
-                    let tr = Rect::new(ir.right() + dp(10.0, d), r.y, r.right() - ir.right() - dp(10.0, d), r.h);
+                    let tr = Rect::new(ir.right() + dp(8.0, d), r.y, r.right() - ir.right() - dp(8.0, d), r.h);
                     let label_col = if pressed { pal.text_secondary } else { pal.text };
                     self.text.draw(c, t().new_snip, tr, dp(14.0, d), NORMAL, label_col, Align::Left);
                 }
