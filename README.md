@@ -43,7 +43,7 @@ download, adds a Start menu shortcut and an *Apps & features* entry, and launche
 Run the same command again at any time: it detects the installed version and offers to update.
 
 <details>
-<summary>More options (specific version, uninstall, private repository)</summary>
+<summary>More options (specific version, uninstall, start with Windows)</summary>
 
 ```powershell
 # Install a specific version without prompts
@@ -56,15 +56,6 @@ irm https://raw.githubusercontent.com/Joansitoh/kirie/main/install.ps1 | iex
 # Start Kirie with Windows
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Joansitoh/kirie/main/install.ps1))) -Autostart
 ```
-
-While the repository is **private**, anonymous downloads are not possible. Sign in with the
-[GitHub CLI](https://cli.github.com/) (`gh auth login`) and run:
-
-```powershell
-iex ((gh api -H "Accept: application/vnd.github.raw" repos/Joansitoh/kirie/contents/install.ps1) -join "`n")
-```
-
-The installer picks up the `gh` session (or `GITHUB_TOKEN`) to download release assets.
 
 </details>
 
