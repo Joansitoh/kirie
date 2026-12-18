@@ -47,7 +47,7 @@ Run the same command again at any time: it detects the installed version and off
 
 ```powershell
 # Install a specific version without prompts
-$env:KIRIE_VERSION = '0.1.0'; $env:KIRIE_YES = '1'
+$env:KIRIE_VERSION = '0.2.0'; $env:KIRIE_YES = '1'
 irm https://raw.githubusercontent.com/Joansitoh/kirie/main/install.ps1 | iex
 
 # Uninstall (add -Purge to also remove settings)
@@ -299,7 +299,7 @@ sequenceDiagram
 - [x] Configurable auto-save
 - [ ] Audio in recordings (system and microphone)
 - [ ] Trim recordings before exporting
-- [ ] Keyboard-only selection in the overlay
+- [x] Keyboard-only selection in the overlay
 - [ ] Emoji stamps, color picker
 - [ ] HDR-aware capture
 - [ ] Signed releases and a `winget` manifest
