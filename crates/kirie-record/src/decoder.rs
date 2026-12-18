@@ -62,8 +62,7 @@ pub struct Frame {
 
 pub struct Decoder {
     reader: IMFSourceReader,
-    /// Size of the decoded buffers.
-    buf_w: u32,
+    /// Height of the decoded buffers.
     buf_h: u32,
     /// Default stride of the output type (bytes; negative when bottom-up).
     stride: i32,
@@ -108,7 +107,6 @@ impl Decoder {
                 .max(0);
             Ok(Decoder {
                 reader,
-                buf_w,
                 buf_h,
                 stride,
                 width: width.min(buf_w).max(1),

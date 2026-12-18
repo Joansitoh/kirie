@@ -64,10 +64,10 @@ pub fn resize(img: &Image, ow: u32, oh: u32) -> Image {
             let n = rows * (b - a) as u32;
             let s = acc[x];
             let half = n / 2;
-            dst[x] = ((s[3] + half) / n) << 24
-                | ((s[2] + half) / n) << 16
-                | ((s[1] + half) / n) << 8
-                | (s[0] + half) / n;
+            dst[x] = (((s[3] + half) / n) << 24)
+                | (((s[2] + half) / n) << 16)
+                | (((s[1] + half) / n) << 8)
+                | ((s[0] + half) / n);
         }
     }
     out
