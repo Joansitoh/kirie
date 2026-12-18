@@ -25,8 +25,6 @@ pub struct Strings {
     pub toast_body: &'static str,
     pub toast_reveal: &'static str,
     pub failed: &'static str,
-    /// Folder inside `Videos`.
-    pub folder: &'static str,
     // Settings section.
     pub sec_record: &'static str,
     pub auto_save: &'static str,
@@ -52,7 +50,6 @@ static ES: Strings = Strings {
     toast_body: "Selecciona aquí para reproducir el vídeo",
     toast_reveal: "Mostrar en la carpeta",
     failed: "No se pudo grabar la pantalla.",
-    folder: "Grabaciones de pantalla",
     sec_record: "Grabación de pantalla",
     auto_save: "Guardar automáticamente las grabaciones de pantalla originales",
     saved_in: "Las grabaciones de pantalla se guardan en",
@@ -76,7 +73,6 @@ static EN: Strings = Strings {
     toast_body: "Select here to play the video",
     toast_reveal: "Show in folder",
     failed: "The screen could not be recorded.",
-    folder: "Screen Recordings",
     sec_record: "Screen recording",
     auto_save: "Automatically save original screen recordings",
     saved_in: "Screen recordings are saved to",

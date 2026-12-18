@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["Joansitoh"]
@@ -28,11 +28,15 @@ png = "0.17"
 jpeg-encoder = "0.6"
 jpeg-decoder = { version = "0.3", default-features = false }
 gif = "0.13"
+# NeuQuant palettes for GIFs made from recordings (already a dependency of `gif`).
+color_quant = "1.1"
 embed-resource = "2.5"
 # Enables `IAsyncOperation::get()` (blocking wait) for the `windows` crate's async types.
 windows-future = "0.2.1"
 # `IIterable`/`IVector` and their `From<Vec<_>>` stock implementations for the `windows` crate.
 windows-collections = "0.2.0"
+# QR codes in text captures (pure Rust; no default features, so no `image` crate).
+rqrr = { version = "0.11", default-features = false }
 
 [workspace.dependencies.windows-sys]
 version = "0.59"
@@ -42,6 +46,7 @@ features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -75,8 +80,11 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
 

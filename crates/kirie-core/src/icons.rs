@@ -41,6 +41,7 @@ pub enum Icon {
     Picture,
     Scissors,
     Trash,
+    Pin,
 }
 
 struct Pen<'a> {
@@ -90,9 +91,13 @@ impl Pen<'_> {
 fn shape(icon: Icon, p: &mut Pen) {
     match icon {
         Icon::SnipRect => {
-            p.rr(2.0, 3.0, 12.0, 10.0, 1.5);
-            p.dot(2.0, 3.0, 1.3);
-            p.dot(14.0, 13.0, 1.3);
+            // Rectangle whose bottom-right corner opens onto a small "+".
+            p.poly(
+                &[(9.5, 12.5), (3.0, 12.5), (1.5, 11.0), (1.5, 4.0), (3.0, 2.5), (12.0, 2.5), (13.5, 4.0), (13.5, 9.0)],
+                false,
+            );
+            p.l(13.0, 10.5, 13.0, 15.0);
+            p.l(10.75, 12.75, 15.25, 12.75);
         }
         Icon::SnipWindow => {
             p.rr(1.5, 2.5, 13.0, 11.0, 1.8);
@@ -274,6 +279,12 @@ fn shape(icon: Icon, p: &mut Pen) {
             p.l(2.5, 4.0, 13.5, 4.0);
             p.poly(&[(6.0, 4.0), (6.5, 2.0), (9.5, 2.0), (10.0, 4.0)], false);
             p.poly(&[(3.8, 4.0), (4.8, 14.0), (11.2, 14.0), (12.2, 4.0)], false);
+        }
+        Icon::Pin => {
+            // Push pin: cap, body flaring into a collar, then the needle.
+            p.l(5.0, 1.5, 11.0, 1.5);
+            p.poly(&[(6.5, 1.5), (6.5, 5.5), (4.0, 9.0), (12.0, 9.0), (9.5, 5.5), (9.5, 1.5)], false);
+            p.l(8.0, 9.0, 8.0, 14.5);
         }
     }
 }

@@ -72,7 +72,12 @@ pub fn save_dialog(owner: HWND, suggested: &str) -> Option<PathBuf> {
 
 /// "Open" dialog for images.
 pub fn open_dialog(owner: HWND) -> Option<PathBuf> {
-    let filter = format!("{} (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0", t().image_files);
+    // Images and recordings first, then each kind on its own.
+    let filter = format!(
+        "Kirie (*.png;*.jpg;*.jpeg;*.gif;*.mp4)\0*.png;*.jpg;*.jpeg;*.gif;*.mp4\0{} (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0{} (*.mp4)\0*.mp4\0",
+        t().image_files,
+        crate::video::vs().mp4_files
+    );
     let filter_w = wide(&filter);
     let mut buf = vec![0u16; 4096];
     let dir = wide(&paths::screenshots_dir().display().to_string());
@@ -193,6 +198,15 @@ pub fn reveal(owner: HWND, path: &Path) {
     }
 }
 
+/// Opens a folder in File Explorer.
+pub fn open_folder(owner: HWND, dir: &Path) {
+    let op = wide("open");
+    let path = wide(&dir.display().to_string());
+    unsafe {
+        ShellExecuteW(owner, op.as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
 /// First file of a `WM_DROPFILES` drop.
 pub fn dropped_file(hdrop: HDROP) -> Option<PathBuf> {
     unsafe {
@@ -205,4 +219,35 @@ pub fn dropped_file(hdrop: HDROP) -> Option<PathBuf> {
             Some(PathBuf::from(from_wide(&buf)))
         }
     }
+}
+
+/// The modern "Select folder" dialog, opened at `initial`. Returns the chosen file-system folder,
+/// or `None` when cancelled.
+pub fn pick_folder(owner: HWND, initial: &Path) -> Option<PathBuf> {
+    unsafe { try_pick_folder(owner, initial).ok().flatten() }
+}
+
+unsafe fn try_pick_folder(owner: HWND, initial: &Path) -> windows::core::Result<Option<PathBuf>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
+    };
+
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+    let options = dialog.GetOptions()?;
+    dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+    let start = wide(&initial.display().to_string());
+    if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(start.as_ptr()), None) {
+        let _ = dialog.SetFolder(&item);
+    }
+    if dialog.Show(Some(windows::Win32::Foundation::HWND(owner))).is_err() {
+        // Cancelled.
+        return Ok(None);
+    }
+    let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+    let path = kirie_core::win::from_wide_ptr(name.0);
+    CoTaskMemFree(Some(name.0 as *const c_void));
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
 }

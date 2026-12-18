@@ -61,6 +61,11 @@ impl Encoder {
     /// Creates `path` (an `.mp4`) for `w`×`h` frames. Both dimensions must be even.
     /// Media Foundation must already be started on this thread.
     pub fn create(path: &Path, w: u32, h: u32) -> Result<Encoder> {
+        Self::create_with(path, w, h, bitrate(w, h))
+    }
+
+    /// Like [`Encoder::create`] with an explicit average bitrate (bits per second).
+    pub fn create_with(path: &Path, w: u32, h: u32, bits_per_second: u32) -> Result<Encoder> {
         unsafe {
             let url: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
             let mut attrs: Option<IMFAttributes> = None;
@@ -70,7 +75,7 @@ impl Encoder {
             let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None::<&IMFByteStream>, &attrs)?;
 
             let out = video_type(&MFVideoFormat_H264, w, h)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate(w, h))?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bits_per_second)?;
             let stream = writer.AddStream(&out)?;
 
             let input = video_type(&MFVideoFormat_RGB32, w, h)?;

@@ -14,6 +14,16 @@ pub enum Glyph {
     TextActions,
     CopyText,
     Redact,
+    /// Still camera (snip half of the capture switch).
+    Camera,
+    /// Video camera (recording half of the capture switch).
+    Video,
+    /// Stopwatch (a snip delay is set).
+    Timer,
+    /// Crossed-out stopwatch (no delay).
+    TimerOff,
+    /// The four-square Windows key, filled.
+    WinKey,
 }
 
 struct Pen<'a> {
@@ -94,6 +104,29 @@ fn shape(g: Glyph, p: &mut Pen) {
             p.rr(1.5, 2.5, 13.0, 11.0, 1.8);
             p.fill(4.0, 5.0, 8.0, 2.5, 0.6);
             p.fill(4.0, 9.0, 5.5, 2.5, 0.6);
+        }
+        Glyph::Camera => {
+            p.rr(1.5, 4.0, 13.0, 9.5, 2.0);
+            p.poly(&[(5.5, 4.0), (6.5, 2.5), (9.5, 2.5), (10.5, 4.0)], false);
+            p.ellipse(8.0, 8.75, 2.5, 2.5);
+        }
+        Glyph::Video => {
+            p.rr(1.0, 3.75, 10.0, 8.5, 2.0);
+            p.poly(&[(11.0, 7.0), (15.0, 5.0), (15.0, 11.0), (11.0, 9.0)], false);
+        }
+        Glyph::Timer | Glyph::TimerOff => {
+            p.ellipse(8.0, 9.0, 5.5, 5.5);
+            p.l(6.5, 1.5, 9.5, 1.5);
+            p.l(8.0, 9.0, 8.0, 6.0);
+            if g == Glyph::TimerOff {
+                p.l(2.0, 2.5, 14.0, 14.5);
+            }
+        }
+        Glyph::WinKey => {
+            p.fill(1.5, 1.5, 6.0, 6.0, 0.6);
+            p.fill(8.5, 1.5, 6.0, 6.0, 0.6);
+            p.fill(1.5, 8.5, 6.0, 6.0, 0.6);
+            p.fill(8.5, 8.5, 6.0, 6.0, 0.6);
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The editor window: custom Fluent title bar + toolbar, zoomable canvas, ink, crop and guides.
+//! The editor window: standard title bar, Snipping-Tool-style toolbar, zoomable canvas, ink, crop and guides.
 
 use std::cell::Cell;
 use std::mem::zeroed;
@@ -7,14 +7,15 @@ use std::ptr::null_mut;
 
 use kirie_core::i18n::t;
 use kirie_core::icons::{self, Icon};
+use kirie_core::raster::polygon_mask;
 use kirie_core::raster::{over, Canvas, Color, Mask, Rect};
 use kirie_core::settings::{self, SnipMode, DELAYS};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
-use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, MenuItem};
+use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, show_menu_right, MenuItem};
 use kirie_core::win::{
-    create_window, defer, dp, dpf, dpi_of, force_foreground, handler, monitor_of_point, rect_from_win, set_dark_mode,
-    wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE, WM_NCMOUSELEAVE,
+    create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point, rect_from_win,
+    set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE,
 };
 use kirie_core::{clipboard, encode, paths, Image};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -22,22 +23,20 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GdiFlush, IntersectClipRect, InvalidateRect, RestoreDC, SaveDC, ScreenToClient,
     SetBrushOrgEx, SetStretchBltMode, StretchBlt, COLORONCOLOR, HALFTONE, PAINTSTRUCT, SRCCOPY,
 };
-use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE,
+    VK_RETURN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, IsWindow, IsZoomed, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor,
-    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HCURSOR, HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO,
-    IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ACTIVATE, WM_APP,
-    WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SIZE, WM_TIMER, WS_OVERLAPPEDWINDOW,
+    GetClientRect, IsWindow, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
+    WM_SYSKEYDOWN, WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::actions;
@@ -47,25 +46,36 @@ use crate::glyphs::{self, Glyph};
 use crate::guides::{Protractor, Ruler};
 use crate::ocr::{self, Outcome, WM_APP_OCR};
 use crate::redact;
+use crate::settings_page::{PageEvent, SettingsPage};
 use crate::strings;
 use crate::textsel::{covered, ordered, OcrText, RectF};
+use crate::video::{self, CopyAs, VideoView, TIMER_EXPORT, WM_APP_EXPORT, WM_APP_VIDEO};
 
 pub const WM_APP_LOAD: u32 = WM_APP + 20;
 pub const WM_APP_REFRESH: u32 = WM_APP + 21;
+/// Switches the window to the settings page.
+pub const WM_APP_SETTINGS: u32 = WM_APP + 23;
+/// Turns text actions on (after the image queued with it has loaded).
+pub const WM_APP_TEXT_MODE: u32 = WM_APP + 24;
 const TIMER_TIP: usize = 1;
 const TIMER_FLASH: usize = 2;
+/// `DWMWA_CAPTION_COLOR`: the standard caption takes the toolbar colour, as in the Snipping Tool.
+const DWMWA_CAPTION_COLOR: u32 = 35;
 const ZOOM_STEPS: [f32; 15] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cmd {
     New,
+    /// Left half of the camera/video switch.
+    CaptureSnip,
+    /// Right half of the camera/video switch.
+    CaptureVideo,
     Mode,
     Delay,
     Pen,
     Highlighter,
     Shapes,
     Eraser,
-    Guides,
     Crop,
     TextActions,
     CopyAllText,
@@ -78,11 +88,10 @@ enum Cmd {
     Zoom,
     Save,
     Copy,
+    /// Arrow next to "Copy" for recordings: the other formats.
+    CopyMenu,
     Share,
     More,
-    Minimize,
-    Maximize,
-    Close,
     CropApply,
     CropCancel,
 }
@@ -90,13 +99,22 @@ enum Cmd {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Icon,
-    Chevron,
+    /// Drawing tool (pen, highlighter, eraser, shapes): a chevron appears under it when selected.
+    Tool,
+    /// Icon + small chevron (snip mode, delay).
+    Combo,
+    /// One half of the camera/video switch.
+    Segment,
+    /// Bordered "+ New" button.
+    New,
+    /// Icon + label (+ chevron for menus) on the text actions sub-toolbar.
     Labeled,
-    Caption,
     /// Shape picker button on the shapes sub-toolbar.
     Pick,
     /// Colour drop-down on the shapes sub-toolbar.
     Dropdown,
+    /// Narrow arrow half of a split button.
+    Split,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -232,8 +250,14 @@ pub struct Editor {
     protractor: Option<Protractor>,
     items: Vec<Item>,
     seps: Vec<Rect>,
-    /// Floating shapes sub-toolbar (below the toolbar while the shape tool is active).
+    /// Floating sub-toolbar (shapes, or text actions) below the toolbar.
     subbar: Option<Rect>,
+    /// The camera/video switch is on video: "New" starts a screen recording.
+    video: bool,
+    /// The settings page, while it replaces the editor (toolbar and canvas).
+    page: Option<SettingsPage>,
+    /// A screen recording shown in the player (instead of an image).
+    vid: Option<VideoView>,
     toolbar_h: i32,
     hover: Option<Cmd>,
     pressed: Option<Cmd>,
@@ -242,15 +266,16 @@ pub struct Editor {
     mouse: (i32, i32),
     force_close: bool,
     cursors: [HCURSOR; 8],
+    hand: HCURSOR,
 }
 
 // --- Public entry points -----------------------------------------------------------------------
 
-fn frame_metrics(dpi: u32) -> (i32, i32) {
-    unsafe {
-        let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-        (GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad, GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad)
-    }
+/// Outer window size for a client area of `w`×`h` with the standard frame.
+fn window_size(w: i32, h: i32, dpi: u32) -> (i32, i32) {
+    let mut r = RECT { left: 0, top: 0, right: w, bottom: h };
+    unsafe { AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
+    (r.right - r.left, r.bottom - r.top)
 }
 
 pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
@@ -286,6 +311,9 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         items: Vec::new(),
         seps: Vec::new(),
         subbar: None,
+        video: false,
+        page: None,
+        vid: None,
         toolbar_h: 48,
         hover: None,
         pressed: None,
@@ -305,6 +333,7 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
                 LoadCursorW(null_mut(), IDC_IBEAM),
             ]
         },
+        hand: unsafe { LoadCursorW(null_mut(), IDC_HAND) },
     };
     let hwnd = create_window(
         &WindowSpec {
@@ -325,7 +354,6 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
     }
     crate::register(hwnd);
     let dpi = dpi_of(hwnd);
-    let (fx, fy) = frame_metrics(dpi);
     let (cw, ch) = match &image {
         Some(img) => {
             let m = dp(40.0, dpi);
@@ -335,23 +363,28 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
     };
     let cw = clampi(cw, dp(880.0, dpi).min(work.w), (work.w as f32 * 0.85) as i32);
     let ch = clampi(ch, dp(420.0, dpi).min(work.h), (work.h as f32 * 0.85) as i32);
-    let (ww, wh) = (cw + 2 * fx, ch + fy);
+    let (ww, wh) = window_size(cw, ch, dpi);
     let x = work.x + (work.w - ww) / 2;
     let y = work.y + (work.h - wh) / 2;
     if let Some(e) = unsafe { handler::<Editor>(hwnd) } {
         e.dpi = dpi;
-        set_dark_mode(hwnd, e.pal.dark);
+        e.apply_frame_colors(hwnd);
         if let Some(img) = image {
             e.load(hwnd, img, path);
         }
     }
     unsafe {
         DragAcceptFiles(hwnd, 1);
-        SetWindowPos(hwnd, null_mut(), x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, null_mut(), x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
         ShowWindow(hwnd, SW_SHOW);
     }
     force_foreground(hwnd);
     hwnd
+}
+
+/// Shows a screen recording in an existing editor window.
+pub fn load_video(hwnd: HWND, path: PathBuf) {
+    with_editor(hwnd, |e| e.load_video(hwnd, path));
 }
 
 fn with_editor<R>(hwnd: HWND, f: impl FnOnce(&mut Editor) -> R) -> Option<R> {
@@ -445,14 +478,15 @@ fn tip_text(cmd: Cmd) -> String {
     let s = t();
     let (label, key) = match cmd {
         Cmd::New => (s.new_snip, "Ctrl+N"),
+        Cmd::CaptureSnip => (strings::s().capture_snip, ""),
+        Cmd::CaptureVideo => (strings::s().capture_video, ""),
         Cmd::Mode => (s.snip_mode, ""),
         Cmd::Delay => (s.delay, ""),
         Cmd::Pen => (s.pen, ""),
         Cmd::Highlighter => (s.highlighter, ""),
         Cmd::Shapes => (strings::s().shapes, ""),
         Cmd::Eraser => (s.eraser, ""),
-        Cmd::Guides => (s.ruler, ""),
-        Cmd::Crop => (s.crop, "Ctrl+R"),
+        Cmd::Crop => (s.crop, ""),
         Cmd::TextActions => (strings::s().text_actions, ""),
         Cmd::CopyAllText => (strings::s().copy_all_text, ""),
         Cmd::Redact => (strings::s().redact, ""),
@@ -464,9 +498,9 @@ fn tip_text(cmd: Cmd) -> String {
         Cmd::Zoom => (s.zoom, ""),
         Cmd::Save => (s.save_as, "Ctrl+S"),
         Cmd::Copy => (s.copy, "Ctrl+C"),
+        Cmd::CopyMenu => (video::vs().more_formats, ""),
         Cmd::Share => (s.share, ""),
         Cmd::More => (s.more, ""),
-        Cmd::Minimize | Cmd::Maximize | Cmd::Close => ("", ""),
         Cmd::CropApply => (s.apply, "Enter"),
         Cmd::CropCancel => (s.cancel, "Esc"),
     };
@@ -475,6 +509,22 @@ fn tip_text(cmd: Cmd) -> String {
     } else {
         format!("{label} ({key})")
     }
+}
+
+/// Pen or highlighter glyph with its body tinted in the current ink colour.
+fn tinted_tool(c: &mut Canvas, r: Rect, size: f32, pen: bool, tint: Color, fg: Color) {
+    let ox = (r.x as f32 + (r.w as f32 - size) / 2.0).round();
+    let oy = (r.y as f32 + (r.h as f32 - size) / 2.0).round();
+    let s = size / 16.0;
+    let body: &[(f32, f32)] = if pen {
+        &[(2.5, 13.5), (3.3, 10.2), (7.0, 6.5), (9.5, 9.0), (5.8, 12.7)]
+    } else {
+        &[(4.0, 10.0), (10.5, 3.5), (13.0, 6.0), (6.5, 12.5)]
+    };
+    let pts: Vec<(f32, f32)> = body.iter().map(|&(x, y)| (ox + x * s, oy + y * s)).collect();
+    let bounds = Rect::new(ox as i32 - 1, oy as i32 - 1, size.ceil() as i32 + 3, size.ceil() as i32 + 3);
+    c.blend_mask(&polygon_mask(&pts, bounds), Color(tint.0 | 0xFF00_0000));
+    icons::draw(c, if pen { Icon::Pen } else { Icon::Highlighter }, ox, oy, size, fg);
 }
 
 // --- Editor ------------------------------------------------------------------------------------
@@ -514,6 +564,10 @@ impl Editor {
     // --- Document ------------------------------------------------------------------------------
 
     fn load(&mut self, hwnd: HWND, img: Image, path: Option<PathBuf>) {
+        // Edits of the snip being replaced go back to its file first.
+        self.save_edits();
+        self.page = None;
+        self.vid = None;
         self.doc = Some(Document::new(img));
         self.path = path;
         self.crop = None;
@@ -530,6 +584,32 @@ impl Editor {
         if self.text_mode {
             self.ensure_ocr(hwnd);
         }
+        invalidate(hwnd);
+    }
+
+    /// Shows a screen recording in the player.
+    fn load_video(&mut self, hwnd: HWND, path: PathBuf) {
+        self.save_edits();
+        self.page = None;
+        self.doc = None;
+        self.crop = None;
+        self.live = None;
+        self.live_shape = None;
+        self.drag = Drag::None;
+        self.text_mode = false;
+        self.ocr = OcrState::Idle;
+        self.sel = None;
+        self.tool = Tool::None;
+        self.ruler = None;
+        self.protractor = None;
+        self.video = true;
+        self.path = Some(path.clone());
+        self.update_title(hwnd);
+        self.layout();
+        let area = self.canvas_rect();
+        self.vid = Some(VideoView::open(hwnd, path, area, self.dpi));
+        // Again, now with the recording's buttons (save, copy + formats, share).
+        self.layout();
         invalidate(hwnd);
     }
 
@@ -632,70 +712,86 @@ impl Editor {
         let d = self.dpi;
         let (w, _) = self.size;
         let row = dp(48.0, d);
-        let b = dp(40.0, d);
-        let bc = dp(54.0, d);
-        let gap = dp(2.0, d);
+        let b = dp(36.0, d);
+        let gap = dp(4.0, d);
         let top = (row - b) / 2;
-        let cap = dp(46.0, d);
         self.items.clear();
         self.seps.clear();
         self.subbar = None;
-        let mut x = w;
-        for cmd in [Cmd::Close, Cmd::Maximize, Cmd::Minimize] {
-            x -= cap;
-            self.items.push(Item { cmd, rect: Rect::new(x, 0, cap, row), kind: Kind::Caption });
-        }
-        let right_end = x - dp(8.0, d);
-        let mut lx = dp(8.0, d);
+        self.toolbar_h = row;
+        // Left: "+ New", the camera/video switch, then snip mode and delay (snips only).
+        let bh = dp(32.0, d);
+        let by = (row - bh) / 2;
+        let mut lx = dp(16.0, d);
         let (tw, _) = self.text.measure(t().new_snip, dp(14.0, d), NORMAL);
-        let nw = dp(40.0, d) + tw + dp(12.0, d);
-        self.items.push(Item { cmd: Cmd::New, rect: Rect::new(lx, top, nw, b), kind: Kind::Labeled });
-        lx += nw + gap;
-        for cmd in [Cmd::Mode, Cmd::Delay] {
-            self.items.push(Item { cmd, rect: Rect::new(lx, top, bc, b), kind: Kind::Chevron });
-            lx += bc + gap;
+        let nw = (dp(12.0, d) + dp(16.0, d) + dp(8.0, d) + tw + dp(12.0, d)).max(dp(89.0, d));
+        self.items.push(Item { cmd: Cmd::New, rect: Rect::new(lx, by, nw, bh), kind: Kind::New });
+        lx += nw + dp(16.0, d);
+        let half = dp(38.0, d);
+        for cmd in [Cmd::CaptureSnip, Cmd::CaptureVideo] {
+            self.items.push(Item { cmd, rect: Rect::new(lx, by, half, bh), kind: Kind::Segment });
+            lx += half;
+        }
+        lx += dp(8.0, d);
+        if !self.video {
+            let (cw, ch) = (dp(52.0, d), dp(40.0, d));
+            for cmd in [Cmd::Mode, Cmd::Delay] {
+                self.items.push(Item { cmd, rect: Rect::new(lx, (row - ch) / 2, cw, ch), kind: Kind::Combo });
+                lx += cw + gap;
+            }
         }
         let left_end = lx;
+        // Right: save, copy, share | "...".
+        let more = dp(48.0, d);
+        self.items.push(Item { cmd: Cmd::More, rect: Rect::new(w - more, 0, more, row), kind: Kind::Icon });
         let has_doc = self.doc.is_some();
-        let right: Vec<Cmd> = if has_doc && self.crop.is_none() {
-            vec![Cmd::Zoom, Cmd::Save, Cmd::Copy, Cmd::Share, Cmd::More]
-        } else {
-            vec![Cmd::More]
-        };
-        let rw = right.len() as i32 * (b + gap) - gap;
-        let mut rx = right_end - rw;
-        let right_start = rx;
-        for cmd in right {
-            self.items.push(Item { cmd, rect: Rect::new(rx, top, b, b), kind: Kind::Icon });
-            rx += b + gap;
+        let has_vid = self.vid.is_some();
+        let mut right_start = w - more;
+        if (has_doc || has_vid) && self.crop.is_none() {
+            let sep = dp(13.0, d);
+            self.seps.push(Rect::new(w - more - sep / 2 - 1, dp(14.0, d), 1, row - dp(28.0, d)));
+            // Recordings get an arrow next to "Copy" with the other formats.
+            let split = if has_vid { dp(20.0, d) } else { 0 };
+            let mut rx = w - more - sep - 3 * b - 2 * gap - split;
+            right_start = rx;
+            for cmd in [Cmd::Save, Cmd::Copy, Cmd::Share] {
+                self.items.push(Item { cmd, rect: Rect::new(rx, top, b, b), kind: Kind::Icon });
+                rx += b + gap;
+                if cmd == Cmd::Copy && has_vid {
+                    rx -= gap;
+                    self.items.push(Item { cmd: Cmd::CopyMenu, rect: Rect::new(rx, top, split, b), kind: Kind::Split });
+                    rx += split + gap;
+                }
+            }
         }
-        self.toolbar_h = row;
         if !has_doc {
+            let area = self.canvas_rect();
+            let dpi = self.dpi;
+            if let Some(v) = self.vid.as_mut() {
+                v.layout(area, dpi);
+            }
             return;
         }
-        // Centre group: None entries are separators.
-        let center: Vec<Option<(Cmd, i32, Kind)>> = if self.crop.is_some() {
-            vec![Some((Cmd::CropApply, b, Kind::Icon)), Some((Cmd::CropCancel, b, Kind::Icon))]
+        // Centre: pen, highlighter, eraser, shapes | crop, text actions | undo, redo.
+        // `None` entries are separators.
+        let center: Vec<Option<(Cmd, Kind)>> = if self.crop.is_some() {
+            vec![Some((Cmd::CropApply, Kind::Icon)), Some((Cmd::CropCancel, Kind::Icon))]
         } else {
-            let mut v = vec![
-                Some((Cmd::Pen, bc, Kind::Chevron)),
-                Some((Cmd::Highlighter, bc, Kind::Chevron)),
-                Some((Cmd::Eraser, b, Kind::Icon)),
-                Some((Cmd::Shapes, b, Kind::Icon)),
-                Some((Cmd::Guides, b, Kind::Icon)),
+            vec![
+                Some((Cmd::Pen, Kind::Tool)),
+                Some((Cmd::Highlighter, Kind::Tool)),
+                Some((Cmd::Eraser, Kind::Tool)),
+                Some((Cmd::Shapes, Kind::Tool)),
                 None,
-                Some((Cmd::Crop, b, Kind::Icon)),
-                Some((Cmd::TextActions, b, Kind::Icon)),
-            ];
-            if self.text_mode {
-                v.push(Some((Cmd::CopyAllText, b, Kind::Icon)));
-                v.push(Some((Cmd::Redact, bc, Kind::Chevron)));
-            }
-            v.extend([None, Some((Cmd::Undo, b, Kind::Icon)), Some((Cmd::Redo, b, Kind::Icon))]);
-            v
+                Some((Cmd::Crop, Kind::Icon)),
+                Some((Cmd::TextActions, Kind::Icon)),
+                None,
+                Some((Cmd::Undo, Kind::Icon)),
+                Some((Cmd::Redo, Kind::Icon)),
+            ]
         };
-        let sep = dp(9.0, d);
-        let total: i32 = center.iter().map(|c| c.map(|(_, w, _)| w + gap).unwrap_or(sep)).sum::<i32>() - gap;
+        let sep = dp(17.0, d);
+        let total: i32 = center.iter().map(|c| if c.is_some() { b + gap } else { sep - gap }).sum::<i32>() - gap;
         let avail = right_start - left_end - dp(16.0, d);
         let (mut cx, cy) = if total <= avail {
             let ideal = (w - total) / 2;
@@ -706,12 +802,13 @@ impl Editor {
         };
         for c in center {
             match c {
-                Some((cmd, bw, kind)) => {
-                    self.items.push(Item { cmd, rect: Rect::new(cx, cy, bw, b), kind });
-                    cx += bw + gap;
+                Some((cmd, kind)) => {
+                    self.items.push(Item { cmd, rect: Rect::new(cx, cy, b, b), kind });
+                    cx += b + gap;
                 }
                 None => {
-                    self.seps.push(Rect::new(cx + sep / 2, cy + dp(10.0, d), 1, b - dp(20.0, d)));
+                    cx -= gap;
+                    self.seps.push(Rect::new(cx + sep / 2, cy + dp(8.0, d), 1, b - dp(16.0, d)));
                     cx += sep;
                 }
             }
@@ -719,12 +816,47 @@ impl Editor {
         self.layout_subbar();
     }
 
-    /// Shapes sub-toolbar: shape picker | fill | outline, aligned under the Shapes button.
+    /// Floating sub-toolbar under the toolbar: the shape picker | fill | outline while the shape
+    /// tool is active, or "copy all text" + "redact" while text actions are on.
     fn layout_subbar(&mut self) {
         self.subbar = None;
-        if self.doc.is_none() || self.crop.is_some() || self.tool != Tool::Shape {
+        if self.doc.is_none() || self.crop.is_some() {
             return;
         }
+        if self.tool == Tool::Shape {
+            self.layout_shapes_bar();
+        } else if self.text_mode {
+            self.layout_text_bar();
+        }
+    }
+
+    fn layout_text_bar(&mut self) {
+        let Some(anchor) = self.item(Cmd::TextActions) else { return };
+        let d = self.dpi;
+        let (pb, gap, pad) = (dp(32.0, d), dp(4.0, d), dp(6.0, d));
+        let es = strings::s();
+        let fs = dp(14.0, d);
+        let copy_w =
+            dp(8.0, d) + dp(16.0, d) + dp(8.0, d) + self.text.measure(es.copy_all_text, fs, NORMAL).0 + dp(12.0, d);
+        let red_w = dp(8.0, d)
+            + dp(16.0, d)
+            + dp(8.0, d)
+            + self.text.measure(es.redact, fs, NORMAL).0
+            + dp(8.0, d)
+            + dp(10.0, d)
+            + dp(10.0, d);
+        let total = pad + copy_w + gap + red_w + pad;
+        let h = pb + 2 * pad;
+        let x = clampi(anchor.rect.x + anchor.rect.w / 2 - total / 2, dp(8.0, d), self.size.0 - total - dp(8.0, d));
+        let y = self.toolbar_h + dp(6.0, d);
+        self.subbar = Some(Rect::new(x, y, total, h));
+        let bx = x + pad;
+        self.items.push(Item { cmd: Cmd::CopyAllText, rect: Rect::new(bx, y + pad, copy_w, pb), kind: Kind::Labeled });
+        let bx = bx + copy_w + gap;
+        self.items.push(Item { cmd: Cmd::Redact, rect: Rect::new(bx, y + pad, red_w, pb), kind: Kind::Labeled });
+    }
+
+    fn layout_shapes_bar(&mut self) {
         let Some(anchor) = self.item(Cmd::Shapes) else { return };
         let d = self.dpi;
         let (pb, gap, pad, sep) = (dp(32.0, d), dp(4.0, d), dp(6.0, d), dp(13.0, d));
@@ -781,7 +913,8 @@ impl Editor {
             Cmd::Eraser => self.tool == Tool::Eraser,
             Cmd::TextActions => self.text_mode,
             Cmd::ShapePick(k) => shape_prefs().kind == k,
-            Cmd::Guides => self.ruler.is_some() || self.protractor.is_some(),
+            Cmd::CaptureSnip => !self.video,
+            Cmd::CaptureVideo => self.video,
             _ => false,
         }
     }
@@ -799,17 +932,30 @@ impl Editor {
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             let (w, h) = self.size;
-            if w > 0 && h > 0 {
+            if w > 0 && h > 0 && self.page.is_some() {
+                let mut buf = self.buf.take().unwrap_or_else(BackBuffer::new);
+                buf.ensure(w, h);
+                {
+                    let mut c = buf.canvas();
+                    let full = Rect::new(0, 0, w, h);
+                    c.set_rect(full, self.pal.window.premul());
+                    if let Some(page) = self.page.as_mut() {
+                        page.paint(&mut c, &mut self.text, full, &self.pal, self.dpi);
+                    }
+                }
+                buf.present(hdc, Rect::new(0, 0, w, h));
+                self.buf = Some(buf);
+            } else if w > 0 && h > 0 {
                 let mut buf = self.buf.take().unwrap_or_else(BackBuffer::new);
                 buf.ensure(w, h);
                 let area = self.canvas_rect();
                 {
                     let mut c = buf.canvas();
                     let tb = Rect::new(0, 0, w, self.toolbar_h);
-                    // Opaque on purpose: extending the DWM frame (for Mica) under a custom title bar
-                    // makes DWM paint its own caption buttons over ours.
                     c.set_rect(tb, self.pal.window.premul());
-                    c.set_rect(area, self.pal.canvas.premul());
+                    // The empty window is one plain surface, like the Snipping Tool's.
+                    let bg = if self.doc.is_some() || self.vid.is_some() { self.pal.canvas } else { self.pal.window };
+                    c.set_rect(area, bg.premul());
                 }
                 self.draw_image(&mut buf, area);
                 {
@@ -817,6 +963,9 @@ impl Editor {
                     c.set_clip(area);
                     if self.doc.is_some() {
                         self.draw_overlays(&mut c);
+                    } else if let Some(v) = self.vid.as_mut() {
+                        v.paint(&mut c, &mut self.text, &self.pal, self.dpi);
+                        self.draw_banner(&mut c);
                     } else {
                         self.draw_empty(&mut c, area);
                     }
@@ -890,24 +1039,41 @@ impl Editor {
         );
     }
 
+    /// "Press ⊞ + Shift + S to start a snip", centred, with the keys in bold.
     fn draw_empty(&mut self, c: &mut Canvas, area: Rect) {
         let d = self.dpi;
-        let s = t();
+        let es = strings::s();
         let pal = self.pal;
-        let cy = area.y + area.h / 2;
-        let isz = dpf(48.0, d);
-        icons::draw(
-            c,
-            Icon::Scissors,
-            (area.x + area.w / 2) as f32 - isz / 2.0,
-            cy as f32 - isz - dpf(24.0, d),
-            isz,
-            pal.text_secondary,
-        );
-        let r1 = Rect::new(area.x + dp(16.0, d), cy, area.w - dp(32.0, d), dp(28.0, d));
-        self.text.draw(c, s.empty_title, r1, dp(16.0, d), SEMIBOLD, pal.text, Align::Center);
-        let r2 = Rect::new(r1.x, r1.bottom() + dp(4.0, d), r1.w, dp(22.0, d));
-        self.text.draw(c, s.empty_body, r2, dp(13.0, d), NORMAL, pal.text_secondary, Align::Center);
+        let st = settings::current();
+        let (keys, tail, chosen, default) = if self.video {
+            (es.empty_record_keys, es.empty_record_tail, st.record_keys, settings::DEFAULT_RECORD_KEYS)
+        } else {
+            (es.empty_snip_keys, es.empty_snip_tail, st.snip_keys, settings::DEFAULT_SNIP_KEYS)
+        };
+        // A custom shortcut is spelled out ("Ctrl + Alt + Y"); the default keeps the Windows logo.
+        let custom = (chosen != default).then(|| chosen.display());
+        let keys: &str = custom.as_deref().unwrap_or(keys);
+        let logo = custom.is_none();
+        let fs = dp(14.0, d);
+        let space = self.text.measure(" ", fs, NORMAL).0.max(dp(4.0, d));
+        let key = dp(14.0, d);
+        let w_press = self.text.measure(es.empty_press, fs, NORMAL).0;
+        let w_keys = self.text.measure(keys, fs, SEMIBOLD).0;
+        let w_tail = self.text.measure(tail, fs, NORMAL).0;
+        let logo_w = if logo { key + space } else { 0 };
+        let total = w_press + space + logo_w + w_keys + space + w_tail;
+        let h = dp(24.0, d);
+        let mut x = area.x + (area.w - total) / 2;
+        let y = area.y + (area.h - h) / 2;
+        self.text.draw(c, es.empty_press, Rect::new(x, y, w_press + 2, h), fs, NORMAL, pal.text, Align::Left);
+        x += w_press + space;
+        if logo {
+            glyphs::draw_centered(c, Glyph::WinKey, Rect::new(x, y, key, h), dpf(13.0, d), pal.text);
+            x += key + space;
+        }
+        self.text.draw(c, keys, Rect::new(x, y, w_keys + 2, h), fs, SEMIBOLD, pal.text, Align::Left);
+        x += w_keys + space;
+        self.text.draw(c, tail, Rect::new(x, y, w_tail + 2, h), fs, NORMAL, pal.text, Align::Left);
     }
 
     fn draw_overlays(&mut self, c: &mut Canvas) {
@@ -1049,6 +1215,7 @@ impl Editor {
         let d = self.dpi;
         let pal = self.pal;
         let settings = settings::current();
+        let rad = dpf(4.0, d);
         if let Some(sb) = self.subbar {
             let (x, y, w, h, rad) = (sb.x as f32, sb.y as f32, sb.w as f32, sb.h as f32, dpf(8.0, d));
             c.shadow(x, y + 2.0, w, h, rad, dpf(8.0, d), 48);
@@ -1058,149 +1225,189 @@ impl Editor {
         for s in &self.seps {
             c.fill_rect(*s, pal.divider);
         }
-        if self.toolbar_h > dp(48.0, d) {
-            c.fill_rect(Rect::new(0, dp(48.0, d), self.size.0, 1), pal.divider);
+        if self.doc.is_some() || self.vid.is_some() {
+            if self.toolbar_h > dp(48.0, d) {
+                c.fill_rect(Rect::new(0, dp(48.0, d), self.size.0, 1), pal.divider);
+            }
+            c.fill_rect(Rect::new(0, self.toolbar_h - 1, self.size.0, 1), pal.divider);
         }
-        c.fill_rect(Rect::new(0, self.toolbar_h - 1, self.size.0, 1), pal.divider);
+        // The camera/video switch is one bordered group.
+        if let (Some(a), Some(b)) = (self.item(Cmd::CaptureSnip), self.item(Cmd::CaptureVideo)) {
+            let g = a.rect.union(&b.rect);
+            c.stroke_round_rect(g.x as f32, g.y as f32, g.w as f32, g.h as f32, rad, 1.0, pal.control_border);
+        }
         let items = self.items.clone();
         for it in items {
             let enabled = self.enabled(it.cmd);
             let hover = enabled && self.hover == Some(it.cmd);
             let pressed = hover && self.pressed == Some(it.cmd);
             let r = it.rect;
+            let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
             let fg = if enabled { pal.text } else { pal.text_disabled };
-            if it.kind == Kind::Caption {
-                let icon = match it.cmd {
-                    Cmd::Minimize => Icon::Minimize,
-                    Cmd::Maximize => {
-                        if unsafe { IsZoomed(self.hwnd_hint()) } != 0 {
-                            Icon::Restore
-                        } else {
-                            Icon::Maximize
-                        }
-                    }
-                    _ => Icon::Close,
-                };
-                let mut col = pal.text;
-                if hover && it.cmd == Cmd::Close {
-                    c.fill_rect(r, if pressed { Color::hex(0x94141E) } else { Color::hex(0xC42B1C) });
-                    col = Color::WHITE;
-                } else if hover {
-                    c.fill_rect(r, if pressed { pal.pressed } else { pal.hover });
-                }
-                icons::draw_centered(c, icon, r, dpf(10.0, d), col);
-                continue;
-            }
-            if it.cmd == Cmd::CropApply {
-                let col = if hover { pal.accent.mix(Color::WHITE, 0.12) } else { pal.accent };
-                c.fill_round_rect(r.x as f32, r.y as f32, r.w as f32, r.h as f32, dpf(4.0, d), col);
-                icons::draw_centered(c, Icon::Check, r, dpf(16.0, d), pal.on_accent);
-                continue;
-            }
-            if it.kind == Kind::Pick {
-                let sel = self.selected(it.cmd);
-                button_bg(c, r, &pal, hover, pressed, sel, dpf(4.0, d));
-                if sel {
-                    let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
-                    c.stroke_round_rect(x, y, w, h, dpf(4.0, d), 1.0, pal.accent);
-                }
-                if let Cmd::ShapePick(k) = it.cmd {
-                    glyphs::draw_centered(c, Glyph::Shape(k), r, dpf(16.0, d), fg);
-                }
-                continue;
-            }
-            if it.kind == Kind::Dropdown {
-                button_bg(c, r, &pal, hover, pressed, false, dpf(4.0, d));
-                let prefs = shape_prefs();
-                let (cx, cy) = (r.x as f32 + dpf(16.0, d), r.y as f32 + r.h as f32 / 2.0);
-                let rad = dpf(7.0, d);
-                let label = if it.cmd == Cmd::ShapeFill {
-                    match prefs.fill {
-                        Some(col) => {
-                            c.fill_circle(cx, cy, rad, col);
-                            c.stroke_circle(cx, cy, rad, 1.0, pal.control_border);
-                        }
-                        None => {
-                            let k = rad * 0.7;
-                            c.stroke_circle(cx, cy, rad, dpf(1.5, d), fg);
-                            c.line(cx - k, cy + k, cx + k, cy - k, dpf(1.5, d), fg);
-                        }
-                    }
-                    strings::s().fill
-                } else {
-                    c.stroke_circle(cx, cy, rad, dpf(3.5, d), prefs.color);
-                    strings::s().outline
-                };
-                let tr = Rect::new(r.x + dp(32.0, d), r.y, r.w - dp(54.0, d), r.h);
-                self.text.draw(c, label, tr, dp(14.0, d), NORMAL, fg, Align::Left);
-                let cr = Rect::new(r.right() - dp(22.0, d), r.y, dp(12.0, d), r.h);
-                icons::draw_centered(c, Icon::ChevronDown, cr, dpf(10.0, d), pal.text_secondary);
-                continue;
-            }
-            button_bg(c, r, &pal, hover, pressed, self.selected(it.cmd), dpf(4.0, d));
             match it.kind {
-                Kind::Labeled => {
-                    let ir = Rect::new(r.x + dp(10.0, d), r.y, dp(18.0, d), r.h);
-                    icons::draw_centered(c, Icon::Plus, ir, dpf(16.0, d), fg);
-                    let tr = Rect::new(r.x + dp(34.0, d), r.y, r.w - dp(38.0, d), r.h);
-                    self.text.draw(c, t().new_snip, tr, dp(14.0, d), NORMAL, fg, Align::Left);
-                }
-                Kind::Chevron => {
-                    let ir = Rect::new(r.x + dp(4.0, d), r.y, r.w - dp(20.0, d), r.h);
-                    if it.cmd == Cmd::Redact {
-                        glyphs::draw_centered(c, Glyph::Redact, ir, dpf(16.0, d), fg);
+                Kind::New => {
+                    let fill = if pressed {
+                        pal.control.mix(pal.window, 0.5)
+                    } else if hover {
+                        pal.control.mix(pal.hover, 0.5)
                     } else {
-                        let icon = match it.cmd {
-                            Cmd::Mode => mode_icon(settings.mode),
-                            Cmd::Delay => Icon::Clock,
-                            Cmd::Pen => Icon::Pen,
-                            _ => Icon::Highlighter,
-                        };
-                        icons::draw_centered(c, icon, ir, dpf(16.0, d), fg);
-                    }
-                    let cr = Rect::new(r.right() - dp(18.0, d), r.y, dp(12.0, d), r.h);
-                    icons::draw_centered(c, Icon::ChevronDown, cr, dpf(10.0, d), pal.text_secondary);
-                    let swatch = match it.cmd {
-                        Cmd::Pen => Some(settings.pen_color),
-                        Cmd::Highlighter => Some(settings.highlighter_color),
-                        _ => None,
+                        pal.control
                     };
-                    if let Some(col) = swatch {
-                        let bw = dpf(14.0, d);
-                        let bx = ir.x as f32 + (ir.w as f32 - bw) / 2.0;
-                        c.fill_round_rect(bx, r.bottom() as f32 - dpf(8.0, d), bw, dpf(3.0, d), dpf(1.5, d), col);
-                    }
-                    if it.cmd == Cmd::Delay && settings.delay > 0 {
-                        let label = settings.delay.to_string();
-                        let bw = dp(14.0, d);
-                        let badge = Rect::new(ir.right() - bw + dp(2.0, d), r.y + dp(4.0, d), bw, bw);
+                    c.fill_round_rect(x, y, w, h, rad, fill);
+                    c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.control_border);
+                    let ir = Rect::new(r.x + dp(12.0, d), r.y, dp(16.0, d), r.h);
+                    icons::draw_centered(c, Icon::Plus, ir, dpf(14.0, d), pal.accent);
+                    let tr = Rect::new(ir.right() + dp(8.0, d), r.y, r.right() - ir.right() - dp(8.0, d), r.h);
+                    let label_col = if pressed { pal.text_secondary } else { pal.text };
+                    self.text.draw(c, t().new_snip, tr, dp(14.0, d), NORMAL, label_col, Align::Left);
+                }
+                Kind::Segment => {
+                    let sel = self.selected(it.cmd);
+                    if sel {
+                        c.fill_round_rect(x, y, w, h, rad, pal.control);
+                        c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.control_border);
+                    } else if hover {
                         c.fill_round_rect(
-                            badge.x as f32,
-                            badge.y as f32,
-                            bw as f32,
-                            bw as f32,
-                            bw as f32 / 2.0,
-                            pal.accent,
+                            x + 1.0,
+                            y + 1.0,
+                            w - 2.0,
+                            h - 2.0,
+                            rad,
+                            if pressed { pal.pressed } else { pal.hover },
                         );
-                        self.text.draw(c, &label, badge, dp(10.0, d), NORMAL, pal.on_accent, Align::Center);
+                    }
+                    let g = if it.cmd == Cmd::CaptureSnip { Glyph::Camera } else { Glyph::Video };
+                    glyphs::draw_centered(c, g, r.offset(0, -dp(1.0, d)), dpf(16.0, d), fg);
+                    if sel {
+                        let (pw, ph) = (dpf(16.0, d), dpf(3.0, d));
+                        let py = y + h - ph - dpf(2.0, d);
+                        c.fill_round_rect(x + (w - pw) / 2.0, py, pw, ph, ph / 2.0, pal.accent);
                     }
                 }
-                _ if matches!(it.cmd, Cmd::Shapes | Cmd::TextActions | Cmd::CopyAllText) => {
-                    let g = match it.cmd {
-                        Cmd::Shapes => Glyph::Shapes,
-                        Cmd::TextActions => Glyph::TextActions,
-                        _ => Glyph::CopyText,
-                    };
-                    glyphs::draw_centered(c, g, r, dpf(16.0, d), fg);
+                Kind::Combo => {
+                    button_bg(c, r, &pal, hover, pressed, false, rad);
+                    let ir = Rect::new(r.x + dp(8.0, d), r.y, dp(20.0, d), r.h);
+                    match it.cmd {
+                        Cmd::Mode => icons::draw_centered(c, mode_icon(settings.mode), ir, dpf(16.0, d), fg),
+                        _ => {
+                            let g = if settings.delay > 0 { Glyph::Timer } else { Glyph::TimerOff };
+                            glyphs::draw_centered(c, g, ir, dpf(16.0, d), fg);
+                            if settings.delay > 0 {
+                                let label = settings.delay.to_string();
+                                let bw = dp(14.0, d);
+                                let badge = Rect::new(ir.right() - bw / 2, r.y + dp(6.0, d), bw, bw);
+                                let (bx, by, bwf) = (badge.x as f32, badge.y as f32, bw as f32);
+                                c.fill_round_rect(bx, by, bwf, bwf, bwf / 2.0, pal.accent);
+                                self.text.draw(c, &label, badge, dp(10.0, d), NORMAL, pal.on_accent, Align::Center);
+                            }
+                        }
+                    }
+                    let cr = Rect::new(r.right() - dp(20.0, d), r.y, dp(12.0, d), r.h);
+                    icons::draw_centered(c, Icon::ChevronDown, cr, dpf(8.0, d), pal.text_secondary);
                 }
-                _ => {
+                Kind::Tool => {
+                    let sel = self.selected(it.cmd);
+                    if sel {
+                        c.fill_round_rect(
+                            x,
+                            y,
+                            w,
+                            h,
+                            rad,
+                            if hover { pal.control.mix(pal.hover, 0.5) } else { pal.control },
+                        );
+                        c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.control_border);
+                    } else {
+                        button_bg(c, r, &pal, hover, pressed, false, rad);
+                    }
+                    // A selected tool with options shows a chevron under its glyph.
+                    let opts = sel && it.cmd != Cmd::Shapes;
+                    let gr = if opts { r.offset(0, -dp(3.0, d)) } else { r };
+                    match it.cmd {
+                        Cmd::Pen => tinted_tool(c, gr, dpf(16.0, d), true, settings.pen_color, fg),
+                        Cmd::Highlighter => tinted_tool(c, gr, dpf(16.0, d), false, settings.highlighter_color, fg),
+                        Cmd::Eraser => icons::draw_centered(c, Icon::Eraser, gr, dpf(16.0, d), fg),
+                        _ => glyphs::draw_centered(c, Glyph::Shapes, gr, dpf(16.0, d), fg),
+                    }
+                    if opts {
+                        let cr = Rect::new(r.x, r.bottom() - dp(11.0, d), r.w, dp(8.0, d));
+                        icons::draw_centered(c, Icon::ChevronDown, cr, dpf(7.0, d), pal.text_secondary);
+                    }
+                }
+                Kind::Pick => {
+                    let sel = self.selected(it.cmd);
+                    button_bg(c, r, &pal, hover, pressed, sel, rad);
+                    if sel {
+                        c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.accent);
+                    }
+                    if let Cmd::ShapePick(k) = it.cmd {
+                        glyphs::draw_centered(c, Glyph::Shape(k), r, dpf(16.0, d), fg);
+                    }
+                }
+                Kind::Dropdown => {
+                    button_bg(c, r, &pal, hover, pressed, false, rad);
+                    let prefs = shape_prefs();
+                    let (cx, cy) = (x + dpf(16.0, d), y + h / 2.0);
+                    let cr = dpf(7.0, d);
+                    let label = if it.cmd == Cmd::ShapeFill {
+                        match prefs.fill {
+                            Some(col) => {
+                                c.fill_circle(cx, cy, cr, col);
+                                c.stroke_circle(cx, cy, cr, 1.0, pal.control_border);
+                            }
+                            None => {
+                                let k = cr * 0.7;
+                                c.stroke_circle(cx, cy, cr, dpf(1.5, d), fg);
+                                c.line(cx - k, cy + k, cx + k, cy - k, dpf(1.5, d), fg);
+                            }
+                        }
+                        strings::s().fill
+                    } else {
+                        c.stroke_circle(cx, cy, cr, dpf(3.5, d), prefs.color);
+                        strings::s().outline
+                    };
+                    let tr = Rect::new(r.x + dp(32.0, d), r.y, r.w - dp(54.0, d), r.h);
+                    self.text.draw(c, label, tr, dp(14.0, d), NORMAL, fg, Align::Left);
+                    let chev = Rect::new(r.right() - dp(22.0, d), r.y, dp(12.0, d), r.h);
+                    icons::draw_centered(c, Icon::ChevronDown, chev, dpf(10.0, d), pal.text_secondary);
+                }
+                Kind::Labeled => {
+                    button_bg(c, r, &pal, hover, pressed, false, rad);
+                    let es = strings::s();
+                    let (g, label) = if it.cmd == Cmd::Redact {
+                        (Glyph::Redact, es.redact)
+                    } else {
+                        (Glyph::CopyText, es.copy_all_text)
+                    };
+                    let ir = Rect::new(r.x + dp(8.0, d), r.y, dp(16.0, d), r.h);
+                    glyphs::draw_centered(c, g, ir, dpf(16.0, d), fg);
+                    let tr = Rect::new(ir.right() + dp(8.0, d), r.y, r.right() - ir.right() - dp(8.0, d), r.h);
+                    self.text.draw(c, label, tr, dp(14.0, d), NORMAL, fg, Align::Left);
+                    if it.cmd == Cmd::Redact {
+                        let chev = Rect::new(r.right() - dp(20.0, d), r.y, dp(10.0, d), r.h);
+                        icons::draw_centered(c, Icon::ChevronDown, chev, dpf(10.0, d), pal.text_secondary);
+                    }
+                }
+                Kind::Split => {
+                    button_bg(c, r, &pal, hover, pressed, false, rad);
+                    icons::draw_centered(c, Icon::ChevronDown, r, dpf(8.0, d), fg);
+                }
+                Kind::Icon => {
+                    if it.cmd == Cmd::CropApply {
+                        let col = if hover { pal.accent.mix(Color::WHITE, 0.12) } else { pal.accent };
+                        c.fill_round_rect(x, y, w, h, rad, col);
+                        icons::draw_centered(c, Icon::Check, r, dpf(16.0, d), pal.on_accent);
+                        continue;
+                    }
+                    button_bg(c, r, &pal, hover, pressed, self.selected(it.cmd), rad);
+                    if it.cmd == Cmd::TextActions {
+                        glyphs::draw_centered(c, Glyph::TextActions, r, dpf(16.0, d), fg);
+                        continue;
+                    }
                     let icon = match it.cmd {
-                        Cmd::Eraser => Icon::Eraser,
-                        Cmd::Guides => Icon::Ruler,
                         Cmd::Crop => Icon::Crop,
                         Cmd::Undo => Icon::Undo,
                         Cmd::Redo => Icon::Redo,
-                        Cmd::Zoom => Icon::ZoomIn,
                         Cmd::Save => Icon::Save,
                         Cmd::Copy => Icon::Copy,
                         Cmd::Share => Icon::Share,
@@ -1225,12 +1432,6 @@ impl Editor {
         c.fill_round_rect(r.x as f32, r.y as f32, r.w as f32, r.h as f32, rad, pal.flyout);
         c.stroke_round_rect(r.x as f32, r.y as f32, r.w as f32, r.h as f32, rad, 1.0, pal.flyout_border);
         self.text.draw(c, &label, r, dp(12.0, self.dpi), NORMAL, pal.text, Align::Center);
-    }
-
-    /// The window handle is not stored; the maximize glyph only needs any handle of ours, so the
-    /// paint path records it here.
-    fn hwnd_hint(&self) -> HWND {
-        HWND_HINT.with(|h| h.get())
     }
 
     fn tip_rect(&mut self, cmd: Cmd) -> Option<Rect> {
@@ -1686,6 +1887,12 @@ impl Editor {
             }
             return;
         }
+        if let Some(v) = self.vid.as_mut() {
+            if self.page.is_none() && v.mouse_down(x, y) {
+                invalidate(hwnd);
+            }
+            return;
+        }
         if !self.canvas_rect().contains(x, y) || self.doc.is_none() {
             return;
         }
@@ -1814,6 +2021,11 @@ impl Editor {
             }
             Drag::None => {}
         }
+        if let Some(v) = self.vid.as_mut() {
+            if v.mouse_move(x, y) {
+                invalidate(hwnd);
+            }
+        }
         let h = self.hit_item(x, y).map(|i| i.cmd).filter(|c| self.enabled(*c));
         self.set_hover(hwnd, h);
         if self.tool == Tool::Eraser {
@@ -1825,6 +2037,11 @@ impl Editor {
 
     fn mouse_up(&mut self, hwnd: HWND, x: i32, y: i32) {
         unsafe { ReleaseCapture() };
+        if let Some(v) = self.vid.as_mut() {
+            if v.mouse_up() {
+                invalidate(hwnd);
+            }
+        }
         if let Some(p) = self.pressed.take() {
             invalidate(hwnd);
             if self.hit_item(x, y).map(|i| i.cmd) == Some(p) {
@@ -1936,6 +2153,32 @@ impl Editor {
         if let Some(doc) = &self.doc {
             clipboard::copy_image(hwnd, &doc.flatten());
         }
+        self.save_edits();
+    }
+
+    /// With "Save edits automatically" on, writes the annotated image back over the file it was
+    /// automatically saved to (same name and format). Returns `true` when it was written.
+    fn save_edits(&mut self) -> bool {
+        let Some(doc) = self.doc.as_mut() else { return false };
+        let Some(path) = self.path.as_ref() else { return false };
+        if !doc.dirty() || !settings::current().save_edits || !paths::is_auto_saved(path) {
+            return false;
+        }
+        if encode::save(&doc.flatten(), path).is_err() {
+            return false;
+        }
+        doc.saved_version = doc.version;
+        true
+    }
+
+    /// Pins the current image (with its annotations) on screen.
+    fn pin(&self) {
+        if let Some(doc) = &self.doc {
+            let img = doc.flatten();
+            defer(move || {
+                crate::pin(img, None);
+            });
+        }
     }
 
     fn suggested_name(&self) -> String {
@@ -1961,16 +2204,19 @@ impl Editor {
 
     fn command(&mut self, hwnd: HWND, cmd: Cmd) {
         match cmd {
-            Cmd::New => (crate::callbacks().new_snip)(hwnd),
-            Cmd::Minimize => unsafe {
-                ShowWindow(hwnd, SW_MINIMIZE);
-            },
-            Cmd::Maximize => unsafe {
-                ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
-            },
-            Cmd::Close => unsafe {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            },
+            Cmd::New => {
+                let cb = crate::callbacks();
+                (if self.video { cb.new_recording } else { cb.new_snip })(hwnd)
+            }
+            Cmd::CaptureSnip | Cmd::CaptureVideo => {
+                let video = cmd == Cmd::CaptureVideo;
+                if video != self.video {
+                    self.video = video;
+                    self.tip = None;
+                    self.layout();
+                    invalidate(hwnd);
+                }
+            }
             Cmd::Pen | Cmd::Highlighter => {
                 let tool = if cmd == Cmd::Pen { Tool::Pen } else { Tool::Highlighter };
                 if self.tool == tool {
@@ -2026,12 +2272,32 @@ impl Editor {
             Cmd::Crop => self.enter_crop(hwnd),
             Cmd::CropApply => self.exit_crop(hwnd, true),
             Cmd::CropCancel => self.exit_crop(hwnd, false),
+            Cmd::Copy if self.vid.is_some() => {
+                if let Some(msg) = self.vid.as_mut().and_then(|v| v.copy_default(hwnd)) {
+                    self.flash(hwnd, msg);
+                }
+                invalidate(hwnd);
+            }
             Cmd::Copy => self.copy(hwnd),
+            Cmd::CopyMenu => {
+                self.tip = None;
+                unsafe { KillTimer(hwnd, TIMER_TIP) };
+                if !popup_recently_closed() {
+                    let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
+                    defer(move || copy_menu(hwnd, anchor));
+                }
+            }
+            Cmd::Save if self.vid.is_some() => defer(move || save_video(hwnd, 1)),
             Cmd::Save => defer(move || {
                 save_as(hwnd);
             }),
+            Cmd::Share if self.vid.is_some() => {
+                if let Some(p) = self.vid.as_ref().map(|v| v.path.clone()) {
+                    defer(move || crate::share::share_file(hwnd, &p));
+                }
+            }
             Cmd::Share => defer(move || share(hwnd)),
-            Cmd::Mode | Cmd::Delay | Cmd::Guides | Cmd::Zoom | Cmd::More => {
+            Cmd::Mode | Cmd::Delay | Cmd::Zoom | Cmd::More => {
                 if popup_recently_closed() {
                     return;
                 }
@@ -2068,6 +2334,23 @@ impl Editor {
             self.exit_crop(hwnd, true);
             return true;
         }
+        if let Some(v) = self.vid.as_mut() {
+            if !c && v.key(vk) {
+                invalidate(hwnd);
+                return true;
+            }
+            match vk {
+                0x43 if c => {
+                    self.command(hwnd, Cmd::Copy);
+                    return true;
+                }
+                0x53 if c => {
+                    self.command(hwnd, Cmd::Save);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if !c {
             return false;
         }
@@ -2089,13 +2372,8 @@ impl Editor {
             0x5A if has_doc => self.undo(hwnd, shift()),
             0x59 if has_doc => self.undo(hwnd, true),
             0x50 if has_doc => defer(move || print(hwnd)),
-            0x52 if has_doc => {
-                if self.crop.is_some() {
-                    self.exit_crop(hwnd, false);
-                } else {
-                    self.enter_crop(hwnd);
-                }
-            }
+            0x52 if has_doc => self.toggle_guide(hwnd, Guide::Ruler),
+            0x54 if has_doc => self.pin(),
             0xBB | 0x6B if has_doc => {
                 self.zoom_step(1, None);
                 invalidate(hwnd);
@@ -2173,106 +2451,122 @@ impl Editor {
         invalidate(hwnd);
     }
 
-    fn refresh(&mut self, hwnd: HWND) {
-        self.pal = current_palette();
-        set_dark_mode(hwnd, self.pal.dark);
-        self.layout();
+    // --- Settings page ----------------------------------------------------------------------
+
+    fn show_settings(&mut self, hwnd: HWND) {
+        if self.page.is_none() {
+            if self.crop.is_some() {
+                self.exit_crop(hwnd, false);
+            }
+            self.page = Some(SettingsPage::new());
+        }
+        self.hover = None;
+        self.pressed = None;
+        self.tip = None;
+        self.drag = Drag::None;
         invalidate(hwnd);
     }
 
-    // --- Non-client area -------------------------------------------------------------------
-
-    fn nc_hit(&mut self, hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
-        let def = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wp, lp) };
-        if def != HTCLIENT as LRESULT {
-            return def;
-        }
-        let mut pt = POINT { x: x_lparam(lp), y: y_lparam(lp) };
-        unsafe { ScreenToClient(hwnd, &mut pt) };
-        let (x, y) = (pt.x, pt.y);
-        let zoomed = unsafe { IsZoomed(hwnd) } != 0;
-        let (_, fy) = frame_metrics(self.dpi);
-        if !zoomed && y < fy {
-            let corner = fy * 2;
-            return if x < corner {
-                HTTOPLEFT as LRESULT
-            } else if x >= self.size.0 - corner {
-                HTTOPRIGHT as LRESULT
-            } else {
-                HTTOP as LRESULT
-            };
-        }
-        if let Some(it) = self.hit_item(x, y) {
-            return if it.cmd == Cmd::Maximize { HTMAXBUTTON as LRESULT } else { HTCLIENT as LRESULT };
-        }
-        if y < self.toolbar_h {
-            return HTCAPTION as LRESULT;
-        }
-        HTCLIENT as LRESULT
-    }
-}
-
-thread_local! {
-    static HWND_HINT: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
-}
-
-impl WindowProc for Editor {
-    fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-        match msg {
-            WM_NCCALCSIZE if wp != 0 => {
-                let p = lp as *mut NCCALCSIZE_PARAMS;
-                if p.is_null() {
-                    return None;
-                }
-                let dpi = dpi_of(hwnd);
-                let (fx, fy) = frame_metrics(dpi);
-                unsafe {
-                    let r = &mut (*p).rgrc[0];
-                    r.left += fx;
-                    r.right -= fx;
-                    r.bottom -= fy;
-                    if IsZoomed(hwnd) != 0 {
-                        r.top += fy;
-                    }
-                }
-                Some(0)
+    fn page_event(&mut self, hwnd: HWND, ev: PageEvent) {
+        match ev {
+            PageEvent::None => {}
+            PageEvent::Redraw => invalidate(hwnd),
+            PageEvent::Back => {
+                self.page = None;
+                unsafe { ReleaseCapture() };
+                self.layout();
+                invalidate(hwnd);
             }
-            WM_NCHITTEST => Some(self.nc_hit(hwnd, wp, lp)),
-            WM_NCMOUSEMOVE => {
-                let h = if wp == HTMAXBUTTON as usize { Some(Cmd::Maximize) } else { None };
-                if h.is_some() {
+        }
+    }
+
+    /// Input while the settings page is shown. `None` lets the message take its usual path.
+    fn page_message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let (arrow, hand) = (self.cursors[0], self.hand);
+        let page = self.page.as_mut()?;
+        let ev = match msg {
+            WM_MOUSEMOVE => {
+                if !self.tracking {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        dwFlags: TME_LEAVE,
                         hwndTrack: hwnd,
                         dwHoverTime: 0,
                     };
                     unsafe { TrackMouseEvent(&mut tme) };
+                    self.tracking = true;
                 }
-                self.set_hover(hwnd, h);
-                None
+                let (x, y) = (x_lparam(lp), y_lparam(lp));
+                self.mouse = (x, y);
+                unsafe { SetCursor(if page.wants_hand_cursor(x, y) { hand } else { arrow }) };
+                page.mouse_move(x, y)
             }
-            WM_NCMOUSELEAVE => {
-                if self.hover == Some(Cmd::Maximize) {
-                    self.set_hover(hwnd, None);
-                }
-                None
+            WM_MOUSELEAVE => {
+                self.tracking = false;
+                self.mouse = (-1000, -1000);
+                page.mouse_leave()
             }
-            WM_NCLBUTTONDOWN if wp == HTMAXBUTTON as usize => {
-                self.pressed = Some(Cmd::Maximize);
-                invalidate(hwnd);
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                unsafe { SetCapture(hwnd) };
+                page.mouse_down(x_lparam(lp), y_lparam(lp))
+            }
+            WM_LBUTTONUP => {
+                unsafe { ReleaseCapture() };
+                page.mouse_up(hwnd, x_lparam(lp), y_lparam(lp))
+            }
+            WM_MOUSEWHEEL => page.wheel(wheel_delta(wp)),
+            kirie_core::hotkey::WM_KEY_CAPTURED => page.key_captured(wp as u32, lp as u8),
+            WM_KEYDOWN | WM_SYSKEYDOWN => match page.key(wp as u32) {
+                // Unhandled keys (Alt+F4, ...) go on to the default processing.
+                PageEvent::None => return None,
+                ev => ev,
+            },
+            WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCLIENT => {
+                let (x, y) = self.mouse;
+                unsafe { SetCursor(if page.wants_hand_cursor(x, y) { hand } else { arrow }) };
+                return Some(1);
+            }
+            WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_KEYUP => return Some(0),
+            _ => return None,
+        };
+        self.page_event(hwnd, ev);
+        Some(0)
+    }
+
+    fn apply_frame_colors(&self, hwnd: HWND) {
+        set_dark_mode(hwnd, self.pal.dark);
+        dwm_set(hwnd, DWMWA_CAPTION_COLOR, self.pal.window.colorref());
+    }
+
+    fn refresh(&mut self, hwnd: HWND) {
+        self.pal = current_palette();
+        self.apply_frame_colors(hwnd);
+        self.layout();
+        invalidate(hwnd);
+    }
+}
+
+impl WindowProc for Editor {
+    fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if self.page.is_some() {
+            if let Some(r) = self.page_message(hwnd, msg, wp, lp) {
+                return Some(r);
+            }
+        }
+        match msg {
+            WM_APP_SETTINGS => {
+                self.show_settings(hwnd);
                 Some(0)
             }
-            WM_NCLBUTTONUP if wp == HTMAXBUTTON as usize => {
-                if self.pressed.take() == Some(Cmd::Maximize) {
-                    self.command(hwnd, Cmd::Maximize);
+            WM_APP_TEXT_MODE => {
+                if self.doc.is_some() {
+                    self.page = None;
+                    self.set_text_mode(hwnd, true);
                 }
-                invalidate(hwnd);
                 Some(0)
             }
             WM_ERASEBKGND => Some(1),
             WM_PAINT => {
-                HWND_HINT.with(|h| h.set(hwnd));
                 self.paint(hwnd);
                 Some(0)
             }
@@ -2345,9 +2639,10 @@ impl WindowProc for Editor {
             WM_MOUSELEAVE => {
                 self.tracking = false;
                 self.mouse = (-1000, -1000);
-                if self.hover != Some(Cmd::Maximize) {
-                    self.set_hover(hwnd, None);
+                if let Some(v) = self.vid.as_mut() {
+                    v.mouse_leave();
                 }
+                self.set_hover(hwnd, None);
                 invalidate(hwnd);
                 Some(0)
             }
@@ -2406,6 +2701,28 @@ impl WindowProc for Editor {
                 self.ocr_done(hwnd);
                 Some(0)
             }
+            WM_APP_VIDEO => {
+                if let Some(v) = self.vid.as_mut() {
+                    v.on_player();
+                    let area = self.canvas_rect();
+                    invalidate_rect(hwnd, area);
+                }
+                Some(0)
+            }
+            WM_APP_EXPORT => {
+                if let Some(msg) = self.vid.as_mut().and_then(|v| v.export_done(hwnd)) {
+                    self.flash(hwnd, msg);
+                }
+                invalidate(hwnd);
+                Some(0)
+            }
+            WM_TIMER if wp == TIMER_EXPORT => {
+                if self.vid.is_none() {
+                    unsafe { KillTimer(hwnd, TIMER_EXPORT) };
+                }
+                invalidate(hwnd);
+                Some(0)
+            }
             WM_TIMER if wp == TIMER_TIP => {
                 unsafe { KillTimer(hwnd, TIMER_TIP) };
                 if let Some(cmd) = self.hover {
@@ -2437,7 +2754,8 @@ impl WindowProc for Editor {
                 if self.force_close {
                     return None;
                 }
-                let dirty = self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false);
+                // Edits of an automatically saved snip are written back without asking.
+                let dirty = self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false) && !self.save_edits();
                 if dirty && settings::current().ask_save {
                     defer(move || confirm_close(hwnd));
                     return Some(0);
@@ -2457,9 +2775,17 @@ impl WindowProc for Editor {
 // --- Deferred actions (run outside the window procedure) ---------------------------------------
 
 fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
-    let Some((pal, dpi, has_doc, ruler, prot, zoom)) =
-        with_editor(hwnd, |e| (e.pal, e.dpi, e.doc.is_some(), e.ruler.is_some(), e.protractor.is_some(), e.zoom))
-    else {
+    let Some((pal, dpi, has_doc, ruler, prot, zoom, video_path)) = with_editor(hwnd, |e| {
+        (
+            e.pal,
+            e.dpi,
+            e.doc.is_some(),
+            e.ruler.is_some(),
+            e.protractor.is_some(),
+            e.zoom,
+            e.vid.as_ref().map(|v| v.path.clone()),
+        )
+    }) else {
         return;
     };
     let s = t();
@@ -2471,10 +2797,6 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
             .map(|(i, m)| MenuItem::new(i as u32 + 1, mode_label(*m)).icon(mode_icon(*m)).checked(*m == cur.mode))
             .collect(),
         Cmd::Delay => DELAYS.iter().map(|&d| MenuItem::new(d + 1, delay_label(d)).checked(d == cur.delay)).collect(),
-        Cmd::Guides => vec![
-            MenuItem::new(1, s.ruler).icon(Icon::Ruler).checked(ruler),
-            MenuItem::new(2, s.protractor).icon(Icon::Protractor).checked(prot),
-        ],
         Cmd::Zoom => vec![
             MenuItem::new(0, &format!("{:.0} %", zoom * 100.0)).enabled(false),
             MenuItem::separator(),
@@ -2483,15 +2805,29 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
             MenuItem::new(3, s.zoom_fit).shortcut("Ctrl+0"),
             MenuItem::new(4, s.zoom_actual).shortcut("Ctrl+1"),
         ],
-        _ => vec![
-            MenuItem::new(1, s.open_file).icon(Icon::Folder).shortcut("Ctrl+O"),
-            MenuItem::new(2, s.open_with).icon(Icon::OpenWith).enabled(has_doc),
-            MenuItem::new(3, s.print).icon(Icon::Print).shortcut("Ctrl+P").enabled(has_doc),
-            MenuItem::separator(),
-            MenuItem::new(4, s.settings).icon(Icon::Settings),
-        ],
+        _ => {
+            let es = strings::s();
+            vec![
+                MenuItem::new(1, s.zoom).icon(Icon::ZoomIn).shortcut("\u{203A}").enabled(has_doc),
+                MenuItem::new(2, es.show_ruler).icon(Icon::Ruler).shortcut("Ctrl+R").checked(ruler).enabled(has_doc),
+                MenuItem::new(3, es.show_protractor).icon(Icon::Protractor).checked(prot).enabled(has_doc),
+                MenuItem::separator(),
+                MenuItem::new(4, s.open_file).icon(Icon::Folder).shortcut("Ctrl+O"),
+                MenuItem::new(5, es.open_screenshots).icon(Icon::Picture),
+                MenuItem::new(6, s.open_with).icon(Icon::OpenWith).enabled(has_doc || video_path.is_some()),
+                MenuItem::new(7, s.print).icon(Icon::Print).shortcut("Ctrl+P").enabled(has_doc),
+                MenuItem::new(9, crate::pin_label()).icon(Icon::Pin).shortcut("Ctrl+T").enabled(has_doc),
+                MenuItem::separator(),
+                MenuItem::new(8, s.settings).icon(Icon::Settings),
+            ]
+        }
     };
-    let Some(id) = show_menu(hwnd, anchor, items, pal, dpi) else { return };
+    let shown = if matches!(cmd, Cmd::More | Cmd::Zoom) {
+        show_menu_right(hwnd, anchor, items, pal, dpi)
+    } else {
+        show_menu(hwnd, anchor, items, pal, dpi)
+    };
+    let Some(id) = shown else { return };
     match cmd {
         Cmd::Mode => {
             if let Some(m) = SnipMode::ALL.get(id as usize - 1) {
@@ -2503,10 +2839,6 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
         Cmd::Delay => {
             settings::update(|s| s.delay = id - 1);
             invalidate(hwnd);
-        }
-        Cmd::Guides => {
-            let g = if id == 1 { Guide::Ruler } else { Guide::Protractor };
-            with_editor(hwnd, |e| e.toggle_guide(hwnd, g));
         }
         Cmd::Zoom => {
             with_editor(hwnd, |e| {
@@ -2526,14 +2858,28 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
             });
         }
         _ => match id {
-            1 => open_file(hwnd),
+            // Zoom has its own menu at the same place (the toolbar has no zoom button).
+            1 => toolbar_menu(hwnd, Cmd::Zoom, anchor),
             2 => {
-                if let Some(p) = with_editor(hwnd, |e| e.external_file()).flatten() {
+                with_editor(hwnd, |e| e.toggle_guide(hwnd, Guide::Ruler));
+            }
+            3 => {
+                with_editor(hwnd, |e| e.toggle_guide(hwnd, Guide::Protractor));
+            }
+            4 => open_file(hwnd),
+            5 => actions::open_folder(hwnd, &paths::screenshots_dir()),
+            6 => {
+                if let Some(p) = video_path.or_else(|| with_editor(hwnd, |e| e.external_file()).flatten()) {
                     actions::open_with(hwnd, &p);
                 }
             }
-            3 => print(hwnd),
-            _ => (crate::callbacks().open_settings)(hwnd),
+            7 => print(hwnd),
+            9 => {
+                with_editor(hwnd, |e| e.pin());
+            }
+            _ => {
+                with_editor(hwnd, |e| e.show_settings(hwnd));
+            }
         },
     }
 }
@@ -2649,12 +2995,63 @@ fn save_as(hwnd: HWND) -> bool {
 }
 
 fn open_path(hwnd: HWND, path: PathBuf) {
+    if video::is_video(&path) {
+        with_editor(hwnd, |e| e.load_video(hwnd, path));
+        return;
+    }
     match encode::load(&path) {
         Ok(img) => {
             with_editor(hwnd, |e| e.load(hwnd, img, Some(path)));
         }
         Err(_) => kirie_core::win::error_box(hwnd, "Kirie", t().open_failed),
     }
+}
+
+/// The formats under the arrow next to "Copy" (recordings).
+fn copy_menu(hwnd: HWND, anchor: Rect) {
+    let Some((pal, dpi)) = with_editor(hwnd, |e| (e.pal, e.dpi)) else { return };
+    let s = video::vs();
+    let default = settings::current().video_copy;
+    let key = |c: settings::VideoCopy| if c == default { "Ctrl+C" } else { "" };
+    let items = vec![
+        MenuItem::new(1, s.copy_gif).icon(Icon::Copy).shortcut(key(settings::VideoCopy::Gif)),
+        MenuItem::new(2, s.copy_mp4).shortcut(key(settings::VideoCopy::Mp4)),
+        MenuItem::new(3, s.copy_small),
+        MenuItem::new(4, s.copy_frame).icon(Icon::Picture),
+        MenuItem::separator(),
+        MenuItem::new(5, s.save_gif).icon(Icon::Save),
+        MenuItem::new(6, s.save_small),
+    ];
+    let Some(id) = show_menu_right(hwnd, anchor, items, pal, dpi) else { return };
+    let how = match id {
+        1 => CopyAs::Gif,
+        2 => CopyAs::Mp4,
+        3 => CopyAs::Small,
+        4 => CopyAs::Frame,
+        5 | 6 => {
+            save_video(hwnd, if id == 5 { 2 } else { 3 });
+            return;
+        }
+        _ => return,
+    };
+    with_editor(hwnd, |e| {
+        if let Some(msg) = e.vid.as_mut().and_then(|v| v.copy_as(hwnd, how)) {
+            e.flash(hwnd, msg);
+        }
+        invalidate(hwnd);
+    });
+}
+
+/// "Save as" for a recording, with file type `index` preselected (1 MP4, 2 GIF, 3 light MP4).
+fn save_video(hwnd: HWND, index: u32) {
+    let Some(stem) = with_editor(hwnd, |e| e.vid.as_ref().map(|v| v.stem())).flatten() else { return };
+    let Some((dest, kind)) = video::ask_save(hwnd, &stem, index) else { return };
+    with_editor(hwnd, |e| {
+        if let Some(msg) = e.vid.as_mut().and_then(|v| v.save_to(hwnd, dest, kind)) {
+            e.flash(hwnd, msg);
+        }
+        invalidate(hwnd);
+    });
 }
 
 fn open_file(hwnd: HWND) {

@@ -126,6 +126,69 @@ pub fn slider_value(r: Rect, x: i32, dpi: u32) -> f32 {
     ((x as f32 - x0) / (x1 - x0)).clamp(0.0, 1.0)
 }
 
+/// Windows 11 radio button: a 20×20 dp circle with its top-left corner at `(x, y)`. Selected
+/// buttons are filled with the accent colour around a dot that grows on hover. Returns the bounds.
+pub fn radio(c: &mut Canvas, x: i32, y: i32, selected: bool, hover: bool, pal: &Palette, dpi: u32) -> Rect {
+    let d = dpf(20.0, dpi);
+    let r = d / 2.0;
+    let (cx, cy) = (x as f32 + r, y as f32 + r);
+    if selected {
+        let col =
+            if hover { pal.accent.mix(if pal.dark { Color::BLACK } else { Color::WHITE }, 0.1) } else { pal.accent };
+        c.fill_circle(cx, cy, r, col);
+        let dot = if hover { dpf(7.0, dpi) } else { dpf(6.0, dpi) };
+        c.fill_circle(cx, cy, dot, pal.on_accent);
+    } else {
+        c.fill_circle(cx, cy, r, if hover { pal.hover } else { pal.control });
+        c.stroke_circle(cx, cy, r, 1.0, pal.text_secondary);
+    }
+    let s = d.round() as i32;
+    Rect::new(x, y, s, s)
+}
+
+/// Thin chevron of total width `w` centred at `(cx, cy)`, pointing up or down (expanders).
+pub fn chevron(c: &mut Canvas, cx: f32, cy: f32, w: f32, up: bool, color: Color, dpi: u32) {
+    let h = w / 4.0;
+    let t = dpf(1.0, dpi).max(1.0);
+    let (tip, ends) = if up { (cy - h, cy + h) } else { (cy + h, cy - h) };
+    c.line(cx - w / 2.0, ends, cx, tip, t, color);
+    c.line(cx, tip, cx + w / 2.0, ends, t, color);
+}
+
+/// Back arrow (←) `size` wide centred at `(cx, cy)`.
+pub fn back_arrow(c: &mut Canvas, cx: f32, cy: f32, size: f32, color: Color, dpi: u32) {
+    let t = dpf(1.0, dpi).max(1.0);
+    let hs = size / 2.0;
+    let head = size * 0.45;
+    c.line(cx - hs, cy, cx + hs, cy, t, color);
+    c.line(cx - hs, cy, cx - hs + head, cy - head, t, color);
+    c.line(cx - hs, cy, cx - hs + head, cy + head, t, color);
+}
+
+/// Accent-coloured text link with its left edge at `x`, vertically centred in a box `h` tall at
+/// `y`, underlined while hovered. Returns the bounds of the text (`h` tall).
+pub fn hyperlink(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    (x, y, h): (i32, i32, i32),
+    label: &str,
+    size: i32,
+    pal: &Palette,
+    hover: bool,
+) -> Rect {
+    let (w, lh) = text.measure(label, size, NORMAL);
+    let r = Rect::new(x, y, w + 1, h);
+    let col = if hover { pal.accent.mix(pal.text, 0.2) } else { pal.accent };
+    text.draw(c, label, r, size, NORMAL, col, Align::Left);
+    if hover {
+        // Segoe UI's baseline sits ~1.08 em below the top of the line box.
+        let top = y + (h - lh) / 2;
+        let uy = top + (size as f32 * 1.18).round() as i32;
+        c.fill_rect(Rect::new(x, uy, w, 1), col);
+    }
+    r
+}
+
 /// Creates an `HICON` from an image (alpha preserved).
 pub fn hicon_from_image(img: &Image) -> HICON {
     unsafe {
@@ -315,13 +378,26 @@ impl<C: PopupContent> WindowProc for PopupWin<C> {
 /// Shows `content` in a flyout anchored below (or above) the screen rectangle `anchor` and
 /// runs a modal loop until it closes. Returns the content so callers can read its result.
 pub fn run_popup<C: PopupContent>(owner: HWND, anchor: Rect, content: C, pal: Palette, dpi: u32) -> C {
+    run_popup_aligned(owner, anchor, content, pal, dpi, false)
+}
+
+/// [`run_popup`], with the flyout's right edge on the anchor's right edge when `right` is set
+/// (for buttons at the right end of a toolbar).
+pub fn run_popup_aligned<C: PopupContent>(
+    owner: HWND,
+    anchor: Rect,
+    content: C,
+    pal: Palette,
+    dpi: u32,
+    right: bool,
+) -> C {
     let cell = Rc::new(RefCell::new(Some(content)));
     let done = Rc::new(Cell::new(false));
     let mut text = TextRenderer::new();
     let (w, h) = cell.borrow_mut().as_mut().map(|c| c.measure(&mut text, dpi)).unwrap_or((100, 100));
     let (work, _) = monitor_of_point(anchor.x + anchor.w / 2, anchor.y + anchor.h / 2);
     let gap = dp(4.0, dpi);
-    let mut x = anchor.x;
+    let mut x = if right { anchor.right() - w } else { anchor.x };
     let mut y = anchor.bottom() + gap;
     if y + h > work.bottom() {
         y = anchor.y - gap - h;
@@ -609,4 +685,9 @@ impl PopupContent for Menu {
 /// Shows a menu below `anchor` (screen coordinates) and returns the chosen item id.
 pub fn show_menu(owner: HWND, anchor: Rect, items: Vec<MenuItem>, pal: Palette, dpi: u32) -> Option<u32> {
     run_popup(owner, anchor, Menu::new(items), pal, dpi).chosen
+}
+
+/// [`show_menu`] opening to the left: its right edge lines up with the anchor's.
+pub fn show_menu_right(owner: HWND, anchor: Rect, items: Vec<MenuItem>, pal: Palette, dpi: u32) -> Option<u32> {
+    run_popup_aligned(owner, anchor, Menu::new(items), pal, dpi, true).chosen
 }

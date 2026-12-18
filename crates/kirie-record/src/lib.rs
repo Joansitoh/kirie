@@ -6,27 +6,30 @@
 //!   one, and Media Foundation encodes them to H.264 in an MP4 container.
 //! * Videos go to `Videos\Screen Recordings` (or wait in a temporary folder for [`save_as`]
 //!   when auto-save is off). Audio is not recorded.
+//! * [`playback`] plays a recording back (for the editor), and [`export`] turns it into an
+//!   animated GIF or a lighter MP4.
 
+pub mod decoder;
 mod encoder;
+pub mod export;
+pub mod playback;
+pub mod scale;
 mod session;
 pub mod strings;
 mod worker;
 
-use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use kirie_core::theme::Palette;
-use kirie_core::win::{from_wide, from_wide_ptr, wide};
+use kirie_core::win::{from_wide, wide};
 use kirie_core::{Image, Rect};
-use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_CREATE};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 pub use session::{focus, is_active};
@@ -58,26 +61,15 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
     session::start(region, pal, on_done)
 }
 
-/// `Videos\Screen Recordings` (`Videos\Grabaciones de pantalla` in Spanish), created on
-/// demand.
+/// The recordings folder (custom, or `Videos\Screen Recordings` by default), created on
+/// demand. See [`kirie_core::paths::recordings_dir`].
 pub fn recordings_dir() -> PathBuf {
-    let dir = recordings_path();
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    kirie_core::paths::recordings_dir()
 }
 
 /// Same folder as [`recordings_dir`], without creating it (for display).
 pub fn recordings_path() -> PathBuf {
-    let videos = unsafe {
-        let mut p: PWSTR = null_mut();
-        let hr = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_CREATE as _, null_mut(), &mut p);
-        let out = if hr >= 0 && !p.is_null() { Some(PathBuf::from(from_wide_ptr(p))) } else { None };
-        if !p.is_null() {
-            CoTaskMemFree(p as *const c_void);
-        }
-        out
-    };
-    videos.unwrap_or_else(std::env::temp_dir).join(strings::s().folder)
+    kirie_core::paths::recordings_path()
 }
 
 /// Where recordings wait when auto-save is off.

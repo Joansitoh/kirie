@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::hotkey::{Hotkey, SHIFT, WIN};
 use crate::i18n::LangSetting;
 use crate::raster::Color;
 use crate::theme::ThemeMode;
@@ -32,17 +33,147 @@ impl SnipMode {
     }
 }
 
+/// How automatically saved screenshots and recordings are named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamePattern {
+    /// `"<prefix> 2026-12-18 103512"`.
+    Classic,
+    /// `"2026-12-18_10-35-12"`.
+    Compact,
+    /// `"<prefix> - <App> - 2026-12-18 103512"`, with the application the capture was taken from.
+    WithApp,
+}
+
+impl NamePattern {
+    pub const ALL: [NamePattern; 3] = [NamePattern::Classic, NamePattern::Compact, NamePattern::WithApp];
+
+    fn key(self) -> &'static str {
+        match self {
+            NamePattern::Classic => "default",
+            NamePattern::Compact => "compact",
+            NamePattern::WithApp => "app",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        NamePattern::ALL.into_iter().find(|p| p.key() == s)
+    }
+}
+
+/// File format of automatically saved screenshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotFormat {
+    Png,
+    Jpg,
+}
+
+impl ShotFormat {
+    pub const ALL: [ShotFormat; 2] = [ShotFormat::Png, ShotFormat::Jpg];
+
+    /// File extension, which also selects the encoder ([`crate::encode::save`]).
+    pub fn extension(self) -> &'static str {
+        match self {
+            ShotFormat::Png => "png",
+            ShotFormat::Jpg => "jpg",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "png" => Some(ShotFormat::Png),
+            "jpg" | "jpeg" => Some(ShotFormat::Jpg),
+            _ => None,
+        }
+    }
+}
+
+/// What "Copy" puts on the clipboard for a screen recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCopy {
+    /// An animated GIF made from the video (pastes as an animation almost everywhere).
+    Gif,
+    /// The MP4 file itself.
+    Mp4,
+}
+
+impl VideoCopy {
+    pub const ALL: [VideoCopy; 2] = [VideoCopy::Gif, VideoCopy::Mp4];
+
+    fn key(self) -> &'static str {
+        match self {
+            VideoCopy::Gif => "gif",
+            VideoCopy::Mp4 => "mp4",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        VideoCopy::ALL.into_iter().find(|m| m.key() == s)
+    }
+}
+
+/// Size / smoothness trade-off of the GIFs made from recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GifQuality {
+    /// 10 fps, at most 480 px wide: small files for chats.
+    Small,
+    /// 15 fps, at most 800 px wide.
+    Balanced,
+    /// 24 fps, at most 1280 px wide.
+    High,
+}
+
+impl GifQuality {
+    pub const ALL: [GifQuality; 3] = [GifQuality::Small, GifQuality::Balanced, GifQuality::High];
+
+    fn key(self) -> &'static str {
+        match self {
+            GifQuality::Small => "small",
+            GifQuality::Balanced => "balanced",
+            GifQuality::High => "high",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        GifQuality::ALL.into_iter().find(|m| m.key() == s)
+    }
+
+    /// `(frames per second, largest width, largest height)`.
+    pub fn params(self) -> (u32, u32, u32) {
+        match self {
+            GifQuality::Small => (10, 480, 480),
+            GifQuality::Balanced => (15, 800, 800),
+            GifQuality::High => (24, 1280, 1280),
+        }
+    }
+}
+
+pub const DEFAULT_SNIP_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'S' as u16);
+pub const DEFAULT_RECORD_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'R' as u16);
+pub const DEFAULT_TEXT_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'T' as u16);
+
 /// Valid delays (seconds), in the order shown in menus.
 pub const DELAYS: [u32; 4] = [0, 3, 5, 10];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// The snip shortcut ([`Settings::snip_keys`]) is on.
     pub hotkey_win_shift_s: bool,
     pub hotkey_print_screen: bool,
-    /// `Win+Shift+R` starts a screen recording.
+    /// The recording shortcut ([`Settings::record_keys`]) is on.
     pub hotkey_record: bool,
+    /// The text capture shortcut ([`Settings::text_keys`]) is on.
+    pub hotkey_text: bool,
+    /// Starts a snip (default `Win+Shift+S`).
+    pub snip_keys: Hotkey,
+    /// Starts a screen recording (default `Win+Shift+R`).
+    pub record_keys: Hotkey,
+    /// Snips an area and copies its text instead of the image (default `Win+Shift+T`).
+    pub text_keys: Hotkey,
     /// Recordings go straight to `Videos\Screen Recordings`; otherwise Kirie asks where.
     pub record_auto_save: bool,
+    /// Format "Copy" uses for recordings.
+    pub video_copy: VideoCopy,
+    pub gif_quality: GifQuality,
     pub auto_copy: bool,
     pub auto_save: bool,
     pub ask_save: bool,
@@ -60,6 +191,18 @@ pub struct Settings {
     pub pen_size: u32,
     pub highlighter_color: Color,
     pub highlighter_size: u32,
+    /// Custom folder for screenshots; empty means `Pictures\Screenshots`.
+    pub shots_dir: String,
+    /// Custom folder for screen recordings; empty means `Videos\Screen Recordings`.
+    pub recs_dir: String,
+    /// How automatically saved screenshots and recordings are named.
+    pub name_pattern: NamePattern,
+    /// Format of automatically saved screenshots.
+    pub shot_format: ShotFormat,
+    /// Automatic saves go into a `YYYY-MM` subfolder.
+    pub monthly_folders: bool,
+    /// Annotating an automatically saved screenshot writes the result back to its file.
+    pub save_edits: bool,
 }
 
 impl Default for Settings {
@@ -68,7 +211,13 @@ impl Default for Settings {
             hotkey_win_shift_s: true,
             hotkey_print_screen: false,
             hotkey_record: true,
+            hotkey_text: true,
+            snip_keys: DEFAULT_SNIP_KEYS,
+            record_keys: DEFAULT_RECORD_KEYS,
+            text_keys: DEFAULT_TEXT_KEYS,
             record_auto_save: true,
+            video_copy: VideoCopy::Gif,
+            gif_quality: GifQuality::Balanced,
             auto_copy: true,
             auto_save: true,
             ask_save: true,
@@ -86,6 +235,12 @@ impl Default for Settings {
             pen_size: 4,
             highlighter_color: Color::hex(0xFFE600),
             highlighter_size: 16,
+            shots_dir: String::new(),
+            recs_dir: String::new(),
+            name_pattern: NamePattern::Classic,
+            shot_format: ShotFormat::Png,
+            monthly_folders: false,
+            save_edits: false,
         }
     }
 }
@@ -137,7 +292,13 @@ impl Settings {
                 "hotkey_win_shift_s" => s.hotkey_win_shift_s = parse_bool(v).unwrap_or(s.hotkey_win_shift_s),
                 "hotkey_print_screen" => s.hotkey_print_screen = parse_bool(v).unwrap_or(s.hotkey_print_screen),
                 "hotkey_record" => s.hotkey_record = parse_bool(v).unwrap_or(s.hotkey_record),
+                "hotkey_text" => s.hotkey_text = parse_bool(v).unwrap_or(s.hotkey_text),
+                "snip_keys" => s.snip_keys = Hotkey::parse(v).unwrap_or(s.snip_keys),
+                "record_keys" => s.record_keys = Hotkey::parse(v).unwrap_or(s.record_keys),
+                "text_keys" => s.text_keys = Hotkey::parse(v).unwrap_or(s.text_keys),
                 "record_auto_save" => s.record_auto_save = parse_bool(v).unwrap_or(s.record_auto_save),
+                "video_copy" => s.video_copy = VideoCopy::parse(v).unwrap_or(s.video_copy),
+                "gif_quality" => s.gif_quality = GifQuality::parse(v).unwrap_or(s.gif_quality),
                 "auto_copy" => s.auto_copy = parse_bool(v).unwrap_or(s.auto_copy),
                 "auto_save" => s.auto_save = parse_bool(v).unwrap_or(s.auto_save),
                 "ask_save" => s.ask_save = parse_bool(v).unwrap_or(s.ask_save),
@@ -171,6 +332,12 @@ impl Settings {
                 "highlighter_size" => {
                     s.highlighter_size = v.parse::<u32>().map(|w| w.clamp(2, 64)).unwrap_or(s.highlighter_size)
                 }
+                "shots_dir" => s.shots_dir = v.to_string(),
+                "recs_dir" => s.recs_dir = v.to_string(),
+                "name_pattern" => s.name_pattern = NamePattern::parse(v).unwrap_or(s.name_pattern),
+                "shot_format" => s.shot_format = ShotFormat::parse(v).unwrap_or(s.shot_format),
+                "monthly_folders" => s.monthly_folders = parse_bool(v).unwrap_or(s.monthly_folders),
+                "save_edits" => s.save_edits = parse_bool(v).unwrap_or(s.save_edits),
                 _ => {}
             }
         }
@@ -198,7 +365,13 @@ impl Settings {
         kv("hotkey_win_shift_s", b(self.hotkey_win_shift_s));
         kv("hotkey_print_screen", b(self.hotkey_print_screen));
         kv("hotkey_record", b(self.hotkey_record));
+        kv("hotkey_text", b(self.hotkey_text));
+        kv("snip_keys", &self.snip_keys.to_config());
+        kv("record_keys", &self.record_keys.to_config());
+        kv("text_keys", &self.text_keys.to_config());
         kv("record_auto_save", b(self.record_auto_save));
+        kv("video_copy", self.video_copy.key());
+        kv("gif_quality", self.gif_quality.key());
         kv("auto_copy", b(self.auto_copy));
         kv("auto_save", b(self.auto_save));
         kv("ask_save", b(self.ask_save));
@@ -216,6 +389,12 @@ impl Settings {
         kv("pen_size", &self.pen_size.to_string());
         kv("highlighter_color", &self.highlighter_color.to_hex_string());
         kv("highlighter_size", &self.highlighter_size.to_string());
+        kv("shots_dir", &self.shots_dir);
+        kv("recs_dir", &self.recs_dir);
+        kv("name_pattern", self.name_pattern.key());
+        kv("shot_format", self.shot_format.extension());
+        kv("monthly_folders", b(self.monthly_folders));
+        kv("save_edits", b(self.save_edits));
         o
     }
 
@@ -278,7 +457,32 @@ mod tests {
         s.outline_color = Color::hex(0x123456);
         s.hotkey_record = false;
         s.record_auto_save = false;
+        s.video_copy = VideoCopy::Mp4;
+        s.gif_quality = GifQuality::High;
+        s.hotkey_text = false;
+        s.snip_keys = Hotkey::new(crate::hotkey::CTRL | SHIFT, b'X' as u16);
+        s.text_keys = Hotkey::parse("Win+Alt+F2").unwrap_or_default();
+        s.shots_dir = r"D:\Capturas\Ejemplo".to_string();
+        // An `=` inside the value must survive the `key=value` split.
+        s.recs_dir = r"E:\Vídeos = demo".to_string();
+        s.name_pattern = NamePattern::WithApp;
+        s.shot_format = ShotFormat::Jpg;
+        s.monthly_folders = true;
+        s.save_edits = true;
         assert_eq!(Settings::parse(&s.serialize()), s);
+    }
+
+    #[test]
+    fn auto_save_defaults() {
+        let s = Settings::parse("");
+        assert!(s.shots_dir.is_empty() && s.recs_dir.is_empty());
+        assert_eq!(s.name_pattern, NamePattern::Classic);
+        assert_eq!(s.shot_format, ShotFormat::Png);
+        assert!(!s.monthly_folders);
+        assert!(!s.save_edits);
+        let s = Settings::parse("name_pattern=banana\nshot_format=bmp");
+        assert_eq!(s.name_pattern, NamePattern::Classic);
+        assert_eq!(s.shot_format, ShotFormat::Png);
     }
 
     #[test]
@@ -286,6 +490,8 @@ mod tests {
         let s = Settings::parse("");
         assert!(s.hotkey_record);
         assert!(s.record_auto_save);
+        assert_eq!(s.video_copy, VideoCopy::Gif);
+        assert_eq!(s.gif_quality, GifQuality::Balanced);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "kirie-record"
-description = "Screen recording for Kirie: region capture, H.264/MP4 encoding and the recording controls"
+description = "Screen recording for Kirie: region capture, H.264/MP4 encoding, the recording controls, playback and GIF/MP4 export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,8 @@ kirie-core.workspace = true
 kirie-capture.workspace = true
 windows-sys.workspace = true
 windows.workspace = true
+gif.workspace = true
+color_quant.workspace = true
 
 [lints]
 workspace = true
