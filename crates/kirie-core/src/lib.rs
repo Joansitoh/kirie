@@ -19,6 +19,7 @@ pub mod settings;
 pub mod text;
 pub mod theme;
 pub mod ui;
+pub mod update;
 pub mod win;
 
 pub use image::Image;

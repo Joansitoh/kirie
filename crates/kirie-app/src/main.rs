@@ -12,6 +12,7 @@ use std::ptr::null;
 
 use kirie_core::i18n::set_lang;
 use kirie_core::settings::{self, Settings};
+use kirie_core::update;
 use kirie_core::win::wide;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -26,13 +27,29 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // An update starts the new version with `--restarted-from <pid>`: wait for the old process
+    // to go, so the single-instance lock below is free.
+    if args.len() >= 2 && args[0] == "--restarted-from" {
+        if let Ok(pid) = args[1].parse::<u32>() {
+            update::wait_for_process(pid);
+        }
+        args.drain(..2);
+    }
     let cmd = Command::parse(&args);
 
     let name = wide("Local\\Kirie.SingleInstance.v1");
     let _mutex = unsafe { CreateMutexW(null(), 1, name.as_ptr()) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && host::forward_to_running(&cmd) {
         return;
+    }
+
+    // The first instance puts a downloaded update in place and restarts into it.
+    if let Ok(exe) = std::env::current_exe() {
+        if update::apply_staged(&exe).is_ok() && update::relaunch(&exe, &args) {
+            return;
+        }
+        update::cleanup(&exe);
     }
 
     let s = Settings::load();

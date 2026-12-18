@@ -75,6 +75,16 @@ pub struct EdStrings {
     pub shot_pointer_desc: &'static str,
     pub record_pointer: &'static str,
     pub record_pointer_desc: &'static str,
+    pub auto_update: &'static str,
+    pub auto_update_desc: &'static str,
+    pub upd_check: &'static str,
+    pub upd_checking: &'static str,
+    pub upd_uptodate: &'static str,
+    /// "{0}" is the version being downloaded.
+    pub upd_downloading: &'static str,
+    /// "{0}" is the version waiting to be installed.
+    pub upd_ready: &'static str,
+    pub upd_failed: &'static str,
 }
 
 static ES: EdStrings = EdStrings {
@@ -143,6 +153,14 @@ static ES: EdStrings = EdStrings {
     shot_pointer_desc: "El puntero aparece en la captura, en la posición que tenía al iniciarla",
     record_pointer: "Grabar el puntero del ratón",
     record_pointer_desc: "El puntero aparece en las grabaciones de pantalla",
+    auto_update: "Buscar actualizaciones automáticamente",
+    auto_update_desc: "Kirie descarga las versiones nuevas en segundo plano y las instala al reiniciar",
+    upd_check: "Buscar actualizaciones",
+    upd_checking: "Buscando actualizaciones…",
+    upd_uptodate: "Kirie está actualizado. Buscar de nuevo",
+    upd_downloading: "Descargando la versión {0}…",
+    upd_ready: "Reiniciar para actualizar a la versión {0}",
+    upd_failed: "No se pudo comprobar. Reintentar",
 };
 
 static EN: EdStrings = EdStrings {
@@ -212,6 +230,14 @@ static EN: EdStrings = EdStrings {
     shot_pointer_desc: "The pointer appears in the screenshot, where it was when the snip started",
     record_pointer: "Record the mouse pointer",
     record_pointer_desc: "The pointer appears in screen recordings",
+    auto_update: "Check for updates automatically",
+    auto_update_desc: "Kirie downloads new versions in the background and installs them on restart",
+    upd_check: "Check for updates",
+    upd_checking: "Checking for updates…",
+    upd_uptodate: "Kirie is up to date. Check again",
+    upd_downloading: "Downloading version {0}…",
+    upd_ready: "Restart to update to version {0}",
+    upd_failed: "Could not check. Try again",
 };
 
 /// Current string table.

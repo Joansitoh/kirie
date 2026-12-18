@@ -207,6 +207,8 @@ pub struct Settings {
     pub shot_pointer: bool,
     /// Screen recordings include the mouse pointer.
     pub record_pointer: bool,
+    /// Look for new versions in the background and download them (they install at the next start).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -247,6 +249,7 @@ impl Default for Settings {
             save_edits: false,
             shot_pointer: false,
             record_pointer: true,
+            auto_update: true,
         }
     }
 }
@@ -346,6 +349,7 @@ impl Settings {
                 "save_edits" => s.save_edits = parse_bool(v).unwrap_or(s.save_edits),
                 "shot_pointer" => s.shot_pointer = parse_bool(v).unwrap_or(s.shot_pointer),
                 "record_pointer" => s.record_pointer = parse_bool(v).unwrap_or(s.record_pointer),
+                "auto_update" => s.auto_update = parse_bool(v).unwrap_or(s.auto_update),
                 _ => {}
             }
         }
@@ -405,6 +409,7 @@ impl Settings {
         kv("save_edits", b(self.save_edits));
         kv("shot_pointer", b(self.shot_pointer));
         kv("record_pointer", b(self.record_pointer));
+        kv("auto_update", b(self.auto_update));
         o
     }
 
@@ -481,6 +486,7 @@ mod tests {
         s.save_edits = true;
         s.shot_pointer = true;
         s.record_pointer = false;
+        s.auto_update = false;
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
 
@@ -495,6 +501,12 @@ mod tests {
         let s = Settings::parse("name_pattern=banana\nshot_format=bmp");
         assert_eq!(s.name_pattern, NamePattern::Classic);
         assert_eq!(s.shot_format, ShotFormat::Png);
+    }
+
+    #[test]
+    fn auto_update_is_on_by_default() {
+        assert!(Settings::parse("").auto_update);
+        assert!(!Settings::parse("auto_update=off").auto_update);
     }
 
     #[test]
