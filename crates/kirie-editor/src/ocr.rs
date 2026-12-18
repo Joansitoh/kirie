@@ -73,6 +73,8 @@ pub fn spawn(hwnd: HWND, job: u64, img: Image) {
 pub enum TextCapture {
     /// Recognized text, lines joined with line breaks (empty: no text found).
     Text(String),
+    /// The contents of the QR codes found in the image (at least one); OCR was skipped.
+    Qr(Vec<String>),
     NoLanguage,
     Failed,
 }
@@ -92,6 +94,12 @@ pub fn spawn_text(notify: HWND, msg: u32, img: Image) {
         }
     };
     let started = std::thread::Builder::new().name("kirie-ocr-text".into()).spawn(move || {
+        // A QR code wins over the text around it.
+        let codes = crate::qr::decode(&img);
+        if !codes.is_empty() {
+            finish(TextCapture::Qr(codes));
+            return;
+        }
         let out = match recognize(&img) {
             Outcome::Text(t) if t.words.is_empty() => TextCapture::Text(String::new()),
             Outcome::Text(t) => TextCapture::Text(t.text_of(0..=t.words.len() - 1, |_| false)),

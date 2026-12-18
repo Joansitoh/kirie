@@ -11,6 +11,9 @@ pub struct AppStrings {
     pub text_failed: &'static str,
     pub text_no_language: &'static str,
     pub open_in_editor: &'static str,
+    pub qr_copied: &'static str,
+    pub qr_copied_body: &'static str,
+    pub open_link: &'static str,
 }
 
 static ES: AppStrings = AppStrings {
@@ -22,6 +25,9 @@ static ES: AppStrings = AppStrings {
     text_failed: "No se ha podido reconocer el texto de la captura.",
     text_no_language: "No hay ningún idioma con reconocimiento de texto instalado. Añádalo en Configuración › Hora e idioma › Idioma y región.",
     open_in_editor: "Abrir en el editor",
+    qr_copied: "Código QR copiado",
+    qr_copied_body: "Su contenido está en el portapapeles.",
+    open_link: "Abrir enlace",
 };
 
 static EN: AppStrings = AppStrings {
@@ -34,6 +40,9 @@ static EN: AppStrings = AppStrings {
     text_no_language:
         "No text recognition language is installed. Add one in Settings › Time & language › Language & region.",
     open_in_editor: "Open in editor",
+    qr_copied: "QR code copied",
+    qr_copied_body: "Its content is on the clipboard.",
+    open_link: "Open link",
 };
 
 pub fn s() -> &'static AppStrings {

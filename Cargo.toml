@@ -35,6 +35,8 @@ embed-resource = "2.5"
 windows-future = "0.2.1"
 # `IIterable`/`IVector` and their `From<Vec<_>>` stock implementations for the `windows` crate.
 windows-collections = "0.2.0"
+# QR codes in text captures (pure Rust; no default features, so no `image` crate).
+rqrr = { version = "0.11", default-features = false }
 
 [workspace.dependencies.windows-sys]
 version = "0.59"

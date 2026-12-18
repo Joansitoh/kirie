@@ -15,6 +15,7 @@ windows-sys.workspace = true
 windows.workspace = true
 windows-future.workspace = true
 windows-collections.workspace = true
+rqrr.workspace = true
 
 [lints]
 workspace = true

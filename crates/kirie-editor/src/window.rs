@@ -2142,6 +2142,16 @@ impl Editor {
         }
     }
 
+    /// Pins the current image (with its annotations) on screen.
+    fn pin(&self) {
+        if let Some(doc) = &self.doc {
+            let img = doc.flatten();
+            defer(move || {
+                crate::pin(img, None);
+            });
+        }
+    }
+
     fn suggested_name(&self) -> String {
         match &self.path {
             Some(p) => p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()),
@@ -2332,6 +2342,7 @@ impl Editor {
             0x59 if has_doc => self.undo(hwnd, true),
             0x50 if has_doc => defer(move || print(hwnd)),
             0x52 if has_doc => self.toggle_guide(hwnd, Guide::Ruler),
+            0x54 if has_doc => self.pin(),
             0xBB | 0x6B if has_doc => {
                 self.zoom_step(1, None);
                 invalidate(hwnd);
@@ -2773,6 +2784,7 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
                 MenuItem::new(5, es.open_screenshots).icon(Icon::Picture),
                 MenuItem::new(6, s.open_with).icon(Icon::OpenWith).enabled(has_doc || video_path.is_some()),
                 MenuItem::new(7, s.print).icon(Icon::Print).shortcut("Ctrl+P").enabled(has_doc),
+                MenuItem::new(9, crate::pin_label()).icon(Icon::Pin).shortcut("Ctrl+T").enabled(has_doc),
                 MenuItem::separator(),
                 MenuItem::new(8, s.settings).icon(Icon::Settings),
             ]
@@ -2830,6 +2842,9 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
                 }
             }
             7 => print(hwnd),
+            9 => {
+                with_editor(hwnd, |e| e.pin());
+            }
             _ => {
                 with_editor(hwnd, |e| e.show_settings(hwnd));
             }
