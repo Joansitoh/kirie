@@ -1042,25 +1042,33 @@ impl Editor {
         let d = self.dpi;
         let es = strings::s();
         let pal = self.pal;
-        let (keys, tail) = if self.video {
-            (es.empty_record_keys, es.empty_record_tail)
+        let st = settings::current();
+        let (keys, tail, chosen, default) = if self.video {
+            (es.empty_record_keys, es.empty_record_tail, st.record_keys, settings::DEFAULT_RECORD_KEYS)
         } else {
-            (es.empty_snip_keys, es.empty_snip_tail)
+            (es.empty_snip_keys, es.empty_snip_tail, st.snip_keys, settings::DEFAULT_SNIP_KEYS)
         };
+        // A custom shortcut is spelled out ("Ctrl + Alt + Y"); the default keeps the Windows logo.
+        let custom = (chosen != default).then(|| chosen.display());
+        let keys: &str = custom.as_deref().unwrap_or(keys);
+        let logo = custom.is_none();
         let fs = dp(14.0, d);
         let space = self.text.measure(" ", fs, NORMAL).0.max(dp(4.0, d));
         let key = dp(14.0, d);
         let w_press = self.text.measure(es.empty_press, fs, NORMAL).0;
         let w_keys = self.text.measure(keys, fs, SEMIBOLD).0;
         let w_tail = self.text.measure(tail, fs, NORMAL).0;
-        let total = w_press + space + key + space + w_keys + space + w_tail;
+        let logo_w = if logo { key + space } else { 0 };
+        let total = w_press + space + logo_w + w_keys + space + w_tail;
         let h = dp(24.0, d);
         let mut x = area.x + (area.w - total) / 2;
         let y = area.y + (area.h - h) / 2;
         self.text.draw(c, es.empty_press, Rect::new(x, y, w_press + 2, h), fs, NORMAL, pal.text, Align::Left);
         x += w_press + space;
-        glyphs::draw_centered(c, Glyph::WinKey, Rect::new(x, y, key, h), dpf(13.0, d), pal.text);
-        x += key + space;
+        if logo {
+            glyphs::draw_centered(c, Glyph::WinKey, Rect::new(x, y, key, h), dpf(13.0, d), pal.text);
+            x += key + space;
+        }
         self.text.draw(c, keys, Rect::new(x, y, w_keys + 2, h), fs, SEMIBOLD, pal.text, Align::Left);
         x += w_keys + space;
         self.text.draw(c, tail, Rect::new(x, y, w_tail + 2, h), fs, NORMAL, pal.text, Align::Left);
