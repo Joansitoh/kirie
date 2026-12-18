@@ -234,16 +234,7 @@ mod tests {
     use super::*;
 
     fn at(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16) -> SYSTEMTIME {
-        SYSTEMTIME {
-            wYear: y,
-            wMonth: mo,
-            wDayOfWeek: 0,
-            wDay: d,
-            wHour: h,
-            wMinute: mi,
-            wSecond: s,
-            wMilliseconds: 0,
-        }
+        SYSTEMTIME { wYear: y, wMonth: mo, wDayOfWeek: 0, wDay: d, wHour: h, wMinute: mi, wSecond: s, wMilliseconds: 0 }
     }
 
     #[test]
@@ -251,7 +242,10 @@ mod tests {
         let t = at(2026, 12, 18, 10, 35, 12);
         assert_eq!(format_name(NamePattern::Classic, "Shot", Some("Photoapp"), &t), "Shot 2026-12-18 103512");
         assert_eq!(format_name(NamePattern::Compact, "Shot", None, &t), "2026-12-18_10-35-12");
-        assert_eq!(format_name(NamePattern::WithApp, "Shot", Some("Photoapp"), &t), "Shot - Photoapp - 2026-12-18 103512");
+        assert_eq!(
+            format_name(NamePattern::WithApp, "Shot", Some("Photoapp"), &t),
+            "Shot - Photoapp - 2026-12-18 103512"
+        );
         // Without a known application the app pattern reads like the default one.
         assert_eq!(format_name(NamePattern::WithApp, "Shot", None, &t), "Shot 2026-12-18 103512");
         assert_eq!(format_name(NamePattern::WithApp, "Shot", Some(""), &t), "Shot 2026-12-18 103512");

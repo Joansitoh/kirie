@@ -14,7 +14,8 @@ use kirie_core::settings::{self, NamePattern, Settings, ShotFormat};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette, ThemeMode};
 use kirie_core::ui::{
-    back_arrow, button_bg, chevron, hyperlink, radio, show_menu, slider, slider_value, standard_button, toggle, MenuItem,
+    back_arrow, button_bg, chevron, hyperlink, radio, show_menu, slider, slider_value, standard_button, toggle,
+    MenuItem,
 };
 use kirie_core::win::{defer, dp, dpf, wide};
 use kirie_core::{paths, Canvas, Color, Rect, VERSION};
@@ -1570,7 +1571,7 @@ mod tests {
         assert_eq!(at(&p, change_button(recs, 96)), Some(Hit::ChangeFolder(Folder::Recs)));
         let pattern = card(&p, |k| *k == Kind::Choice(Choice::NamePattern));
         assert_eq!(pattern.y, folder.bottom() + 1);
-        let (_, dd) = *p.hits.iter().find(|(_, h)| *h == Hit::Choice(Choice::NamePattern)).expect("drop-down");
+        let (dd, _) = *p.hits.iter().find(|(_, h)| *h == Hit::Choice(Choice::NamePattern)).expect("drop-down");
         assert_eq!(dd.right(), pattern.right() - dp(CHILD_RIGHT, 96));
         assert_eq!(at(&p, dd), Some(Hit::Choice(Choice::NamePattern)));
         let monthly = card(&p, |k| matches!(k, Kind::ChildToggle { key: Key::Monthly, .. }));
