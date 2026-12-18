@@ -1562,7 +1562,9 @@ mod tests {
     #[test]
     fn auto_save_rows() {
         let at = |p: &SettingsPage, r: Rect| p.hit(r.x + 5, r.y + 31 + 5);
-        let p = page(open(&[Exp::Shots, Exp::Recs]));
+        let mut p = page(open(&[Exp::Shots, Exp::Recs]));
+        // Tall enough for the recordings row to be on screen.
+        p.area.h = 4000;
         let folder = card(&p, |k| *k == Kind::Folder(Folder::Shots));
         assert_eq!(at(&p, change_button(folder, 96)), Some(Hit::ChangeFolder(Folder::Shots)));
         // No custom folder: nothing to reset.
