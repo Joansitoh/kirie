@@ -1,7 +1,6 @@
 //! Kirie's own notification card (bottom-right corner) with a preview of the snip. Selecting it
-//! opens the editor, like the system toast of the Windows snipping experience. Recordings get
-//! the same card with the first frame: selecting it plays the video, and a secondary button
-//! shows it in Explorer.
+//! opens the editor, like the system toast of the Windows snipping experience. Text captures get
+//! the same card with the copied text. (Recordings open straight in the editor's player.)
 
 use std::cell::Cell;
 use std::mem::zeroed;
@@ -10,7 +9,6 @@ use std::ptr::null_mut;
 
 use kirie_core::i18n::{lang, t, Lang};
 use kirie_core::icons::{self, Icon};
-use kirie_core::raster::polygon_mask;
 use kirie_core::settings;
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
@@ -45,9 +43,6 @@ enum Kind {
         path: Option<PathBuf>,
         copied: bool,
         on_open: OnOpen,
-    },
-    Video {
-        path: PathBuf,
     },
     /// Text capture: the recognized text (`None` when nothing was found) and its snip.
     Text {
@@ -121,12 +116,10 @@ fn strings() -> (&'static str, &'static str, &'static str) {
 }
 
 fn texts(kind: &Kind) -> (&'static str, &'static str, &'static str) {
-    let rs = kirie_record::strings::s();
     match kind {
         Kind::Snip { copied, .. } => {
             (if *copied { t().toast_copied } else { t().toast_saved }, t().toast_body, strings().0)
         }
-        Kind::Video { .. } => (rs.toast_title, rs.toast_body, rs.toast_reveal),
         Kind::Text { text, .. } => {
             let st = crate::strings::s();
             match text {
@@ -150,11 +143,6 @@ pub fn show_text(image: Image, text: Option<String>, on_open: OnOpenText) {
 /// Shows (or replaces) the notification for a snip.
 pub fn show(image: Image, path: Option<PathBuf>, copied: bool, on_open: OnOpen) {
     open(Kind::Snip { image: Some(image), path, copied, on_open }, None);
-}
-
-/// Shows (or replaces) the notification for a saved screen recording.
-pub fn show_video(first_frame: Image, path: PathBuf) {
-    open(Kind::Video { path }, Some(first_frame));
 }
 
 fn open(kind: Kind, frame: Option<Image>) {
@@ -225,20 +213,6 @@ pub fn hide() {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
     }
-}
-
-/// Round "play" badge over the centre of a video thumbnail.
-fn play_badge(c: &mut Canvas, r: Rect, dpi: u32) {
-    let (cx, cy) = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
-    let rad = dpf(20.0, dpi);
-    c.fill_circle(cx, cy, rad, Color::argb(0xA0, 0, 0, 0));
-    c.stroke_circle(cx, cy, rad, dpf(1.5, dpi), Color::WHITE.with_alpha(0xD0));
-    let s = dpf(8.0, dpi);
-    let pts = [(cx - s * 0.6, cy - s), (cx + s, cy), (cx - s * 0.6, cy + s)];
-    let bbox = Rect::new(r.x, r.y, r.w, r.h);
-    let mut m = polygon_mask(&pts, bbox);
-    m.polyline(&pts, 0.7, true);
-    c.blend_mask(&m, Color::WHITE);
 }
 
 /// The card's "..." menu: turn the notifications off, or open the settings.
@@ -337,9 +311,6 @@ impl Toast {
                 } else {
                     c.blit(&self.thumb.pixels, th.w, th.h, th.x, th.y);
                 }
-                if matches!(self.kind, Kind::Video { .. }) {
-                    play_badge(&mut c, th, d);
-                }
                 standard_button(&mut c, &mut self.text, l.action, action, &pal, self.hover == Hit::Action, d);
             }
             self.buf.present(hdc, r);
@@ -348,7 +319,7 @@ impl Toast {
     }
 
     /// The card was clicked outside the close button.
-    fn activate(&mut self, x: i32, y: i32) {
+    fn activate(&mut self) {
         match &mut self.kind {
             Kind::Snip { image, path, on_open, .. } => {
                 if let Some(img) = image.take() {
@@ -367,18 +338,6 @@ impl Toast {
                     defer(move || cb(img));
                     return;
                 }
-            }
-            Kind::Video { path } => {
-                let path = path.clone();
-                let reveal = self.l.action.contains(x, y);
-                // Shell calls can pump messages: run them outside this window procedure.
-                defer(move || {
-                    if reveal {
-                        kirie_record::reveal(&path);
-                    } else {
-                        kirie_record::play(&path);
-                    }
-                });
             }
         }
         hide();
@@ -437,7 +396,7 @@ impl WindowProc for Toast {
                         let (pal, dpi) = (self.pal, self.dpi);
                         defer(move || more_menu(hwnd, anchor, pal, dpi));
                     }
-                    _ => self.activate(x, y),
+                    _ => self.activate(),
                 }
                 Some(0)
             }

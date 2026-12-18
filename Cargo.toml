@@ -28,6 +28,8 @@ png = "0.17"
 jpeg-encoder = "0.6"
 jpeg-decoder = { version = "0.3", default-features = false }
 gif = "0.13"
+# NeuQuant palettes for GIFs made from recordings (already a dependency of `gif`).
+color_quant = "1.1"
 embed-resource = "2.5"
 # Enables `IAsyncOperation::get()` (blocking wait) for the `windows` crate's async types.
 windows-future = "0.2.1"
@@ -75,6 +77,8 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

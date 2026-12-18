@@ -166,6 +166,7 @@ name = "kirie-editor"
 version = "0.1.0"
 dependencies = [
  "kirie-core",
+ "kirie-record",
  "windows",
  "windows-collections",
  "windows-future",
@@ -185,6 +186,8 @@ dependencies = [
 name = "kirie-record"
 version = "0.1.0"
 dependencies = [
+ "color_quant",
+ "gif",
  "kirie-capture",
  "kirie-core",
  "windows",

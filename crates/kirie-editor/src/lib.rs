@@ -11,6 +11,7 @@ mod settings_page;
 mod share;
 mod strings;
 mod textsel;
+mod video;
 mod window;
 
 use std::cell::{Cell, RefCell};
@@ -104,6 +105,29 @@ pub fn show_image(hwnd: HWND, image: Image, path: Option<PathBuf>) {
     unsafe {
         PostMessageW(hwnd, window::WM_APP_LOAD, 0, 0);
     }
+}
+
+/// Opens a screen recording in the editor's player: in the most recent editor window (unless
+/// `new_window`) or in a new one. Call it from the top-level loop, not from a window procedure.
+pub fn open_video(path: PathBuf, new_window: bool) -> HWND {
+    let h = match last_window() {
+        Some(h) if !new_window => h,
+        _ => open(None, None),
+    };
+    if h.is_null() {
+        return h;
+    }
+    window::load_video(h, path);
+    unsafe {
+        ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+    }
+    kirie_core::win::force_foreground(h);
+    h
+}
+
+/// `true` for files the editor opens in the video player.
+pub fn is_video(path: &std::path::Path) -> bool {
+    video::is_video(path)
 }
 
 /// The most recently active editor window, if any.

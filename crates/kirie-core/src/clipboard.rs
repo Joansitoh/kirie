@@ -96,6 +96,58 @@ pub fn copy_image(owner: HWND, img: &Image) -> bool {
     }
 }
 
+const CF_HDROP: u32 = 15;
+
+/// `DROPFILES` header followed by a double-NUL-terminated list of wide paths.
+pub fn hdrop_bytes(paths: &[std::path::PathBuf]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&20u32.to_le_bytes()); // pFiles: offset of the list
+    out.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+    out.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+    out.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    out.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for p in paths {
+        for c in p.as_os_str().to_string_lossy().encode_utf16() {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&[0, 0]);
+    }
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+/// Puts files on the clipboard the way Explorer's "Copy" does, so they paste as attachments in
+/// chats and mail, as files in Explorer, and as uploads in browsers.
+pub fn copy_files(owner: HWND, paths: &[std::path::PathBuf]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let drop = hdrop_bytes(paths);
+    unsafe {
+        let mut opened = false;
+        for _ in 0..20 {
+            if OpenClipboard(owner) != 0 {
+                opened = true;
+                break;
+            }
+            Sleep(15);
+        }
+        if !opened {
+            return false;
+        }
+        EmptyClipboard();
+        let ok = set_data(CF_HDROP, &drop);
+        // DROPEFFECT_COPY: pasting copies instead of moving the file.
+        let name = wide("Preferred DropEffect");
+        let fmt = RegisterClipboardFormatW(name.as_ptr());
+        if fmt != 0 {
+            set_data(fmt, &1u32.to_le_bytes());
+        }
+        CloseClipboard();
+        ok
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +158,15 @@ mod tests {
         let d = dib_bytes(&img);
         assert_eq!(d.len(), 40 + 3 * 2 * 4);
         assert_eq!(&d[40..44], &[0x03, 0x02, 0x01, 0xFF]);
+    }
+
+    #[test]
+    fn hdrop_layout() {
+        let d = hdrop_bytes(&[std::path::PathBuf::from("C:\\a.gif")]);
+        assert_eq!(&d[0..4], &20u32.to_le_bytes());
+        assert_eq!(&d[16..20], &1u32.to_le_bytes());
+        // "C:\a.gif" (8 chars) + NUL, then the final NUL.
+        assert_eq!(d.len(), 20 + (8 + 1) * 2 + 2);
+        assert_eq!(&d[d.len() - 4..], &[0, 0, 0, 0]);
     }
 }

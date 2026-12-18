@@ -33,6 +33,66 @@ impl SnipMode {
     }
 }
 
+/// What "Copy" puts on the clipboard for a screen recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCopy {
+    /// An animated GIF made from the video (pastes as an animation almost everywhere).
+    Gif,
+    /// The MP4 file itself.
+    Mp4,
+}
+
+impl VideoCopy {
+    pub const ALL: [VideoCopy; 2] = [VideoCopy::Gif, VideoCopy::Mp4];
+
+    fn key(self) -> &'static str {
+        match self {
+            VideoCopy::Gif => "gif",
+            VideoCopy::Mp4 => "mp4",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        VideoCopy::ALL.into_iter().find(|m| m.key() == s)
+    }
+}
+
+/// Size / smoothness trade-off of the GIFs made from recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GifQuality {
+    /// 10 fps, at most 480 px wide: small files for chats.
+    Small,
+    /// 15 fps, at most 800 px wide.
+    Balanced,
+    /// 24 fps, at most 1280 px wide.
+    High,
+}
+
+impl GifQuality {
+    pub const ALL: [GifQuality; 3] = [GifQuality::Small, GifQuality::Balanced, GifQuality::High];
+
+    fn key(self) -> &'static str {
+        match self {
+            GifQuality::Small => "small",
+            GifQuality::Balanced => "balanced",
+            GifQuality::High => "high",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        GifQuality::ALL.into_iter().find(|m| m.key() == s)
+    }
+
+    /// `(frames per second, largest width, largest height)`.
+    pub fn params(self) -> (u32, u32, u32) {
+        match self {
+            GifQuality::Small => (10, 480, 480),
+            GifQuality::Balanced => (15, 800, 800),
+            GifQuality::High => (24, 1280, 1280),
+        }
+    }
+}
+
 pub const DEFAULT_SNIP_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'S' as u16);
 pub const DEFAULT_RECORD_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'R' as u16);
 pub const DEFAULT_TEXT_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'T' as u16);
@@ -57,6 +117,9 @@ pub struct Settings {
     pub text_keys: Hotkey,
     /// Recordings go straight to `Videos\Screen Recordings`; otherwise Kirie asks where.
     pub record_auto_save: bool,
+    /// Format "Copy" uses for recordings.
+    pub video_copy: VideoCopy,
+    pub gif_quality: GifQuality,
     pub auto_copy: bool,
     pub auto_save: bool,
     pub ask_save: bool,
@@ -87,6 +150,8 @@ impl Default for Settings {
             record_keys: DEFAULT_RECORD_KEYS,
             text_keys: DEFAULT_TEXT_KEYS,
             record_auto_save: true,
+            video_copy: VideoCopy::Gif,
+            gif_quality: GifQuality::Balanced,
             auto_copy: true,
             auto_save: true,
             ask_save: true,
@@ -160,6 +225,8 @@ impl Settings {
                 "record_keys" => s.record_keys = Hotkey::parse(v).unwrap_or(s.record_keys),
                 "text_keys" => s.text_keys = Hotkey::parse(v).unwrap_or(s.text_keys),
                 "record_auto_save" => s.record_auto_save = parse_bool(v).unwrap_or(s.record_auto_save),
+                "video_copy" => s.video_copy = VideoCopy::parse(v).unwrap_or(s.video_copy),
+                "gif_quality" => s.gif_quality = GifQuality::parse(v).unwrap_or(s.gif_quality),
                 "auto_copy" => s.auto_copy = parse_bool(v).unwrap_or(s.auto_copy),
                 "auto_save" => s.auto_save = parse_bool(v).unwrap_or(s.auto_save),
                 "ask_save" => s.ask_save = parse_bool(v).unwrap_or(s.ask_save),
@@ -225,6 +292,8 @@ impl Settings {
         kv("record_keys", &self.record_keys.to_config());
         kv("text_keys", &self.text_keys.to_config());
         kv("record_auto_save", b(self.record_auto_save));
+        kv("video_copy", self.video_copy.key());
+        kv("gif_quality", self.gif_quality.key());
         kv("auto_copy", b(self.auto_copy));
         kv("auto_save", b(self.auto_save));
         kv("ask_save", b(self.ask_save));
@@ -304,6 +373,8 @@ mod tests {
         s.outline_color = Color::hex(0x123456);
         s.hotkey_record = false;
         s.record_auto_save = false;
+        s.video_copy = VideoCopy::Mp4;
+        s.gif_quality = GifQuality::High;
         s.hotkey_text = false;
         s.snip_keys = Hotkey::new(crate::hotkey::CTRL | SHIFT, b'X' as u16);
         s.text_keys = Hotkey::parse("Win+Alt+F2").unwrap_or_default();
@@ -315,6 +386,8 @@ mod tests {
         let s = Settings::parse("");
         assert!(s.hotkey_record);
         assert!(s.record_auto_save);
+        assert_eq!(s.video_copy, VideoCopy::Gif);
+        assert_eq!(s.gif_quality, GifQuality::Balanced);
     }
 
     #[test]

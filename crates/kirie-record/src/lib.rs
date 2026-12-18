@@ -6,8 +6,14 @@
 //!   one, and Media Foundation encodes them to H.264 in an MP4 container.
 //! * Videos go to `Videos\Screen Recordings` (or wait in a temporary folder for [`save_as`]
 //!   when auto-save is off). Audio is not recorded.
+//! * [`playback`] plays a recording back (for the editor), and [`export`] turns it into an
+//!   animated GIF or a lighter MP4.
 
+pub mod decoder;
 mod encoder;
+pub mod export;
+pub mod playback;
+pub mod scale;
 mod session;
 pub mod strings;
 mod worker;

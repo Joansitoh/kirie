@@ -10,6 +10,7 @@ rust-version.workspace = true
 
 [dependencies]
 kirie-core.workspace = true
+kirie-record.workspace = true
 windows-sys.workspace = true
 windows.workspace = true
 windows-future.workspace = true

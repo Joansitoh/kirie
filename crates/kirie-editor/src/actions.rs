@@ -72,7 +72,12 @@ pub fn save_dialog(owner: HWND, suggested: &str) -> Option<PathBuf> {
 
 /// "Open" dialog for images.
 pub fn open_dialog(owner: HWND) -> Option<PathBuf> {
-    let filter = format!("{} (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0", t().image_files);
+    // Images and recordings first, then each kind on its own.
+    let filter = format!(
+        "Kirie (*.png;*.jpg;*.jpeg;*.gif;*.mp4)\0*.png;*.jpg;*.jpeg;*.gif;*.mp4\0{} (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0{} (*.mp4)\0*.mp4\0",
+        t().image_files,
+        crate::video::vs().mp4_files
+    );
     let filter_w = wide(&filter);
     let mut buf = vec![0u16; 4096];
     let dir = wide(&paths::screenshots_dir().display().to_string());

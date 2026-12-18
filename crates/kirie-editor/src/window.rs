@@ -49,6 +49,7 @@ use crate::redact;
 use crate::settings_page::{PageEvent, SettingsPage};
 use crate::strings;
 use crate::textsel::{covered, ordered, OcrText, RectF};
+use crate::video::{self, CopyAs, VideoView, TIMER_EXPORT, WM_APP_EXPORT, WM_APP_VIDEO};
 
 pub const WM_APP_LOAD: u32 = WM_APP + 20;
 pub const WM_APP_REFRESH: u32 = WM_APP + 21;
@@ -87,6 +88,8 @@ enum Cmd {
     Zoom,
     Save,
     Copy,
+    /// Arrow next to "Copy" for recordings: the other formats.
+    CopyMenu,
     Share,
     More,
     CropApply,
@@ -110,6 +113,8 @@ enum Kind {
     Pick,
     /// Colour drop-down on the shapes sub-toolbar.
     Dropdown,
+    /// Narrow arrow half of a split button.
+    Split,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -251,6 +256,8 @@ pub struct Editor {
     video: bool,
     /// The settings page, while it replaces the editor (toolbar and canvas).
     page: Option<SettingsPage>,
+    /// A screen recording shown in the player (instead of an image).
+    vid: Option<VideoView>,
     toolbar_h: i32,
     hover: Option<Cmd>,
     pressed: Option<Cmd>,
@@ -306,6 +313,7 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         subbar: None,
         video: false,
         page: None,
+        vid: None,
         toolbar_h: 48,
         hover: None,
         pressed: None,
@@ -372,6 +380,11 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
     }
     force_foreground(hwnd);
     hwnd
+}
+
+/// Shows a screen recording in an existing editor window.
+pub fn load_video(hwnd: HWND, path: PathBuf) {
+    with_editor(hwnd, |e| e.load_video(hwnd, path));
 }
 
 fn with_editor<R>(hwnd: HWND, f: impl FnOnce(&mut Editor) -> R) -> Option<R> {
@@ -485,6 +498,7 @@ fn tip_text(cmd: Cmd) -> String {
         Cmd::Zoom => (s.zoom, ""),
         Cmd::Save => (s.save_as, "Ctrl+S"),
         Cmd::Copy => (s.copy, "Ctrl+C"),
+        Cmd::CopyMenu => (video::vs().more_formats, ""),
         Cmd::Share => (s.share, ""),
         Cmd::More => (s.more, ""),
         Cmd::CropApply => (s.apply, "Enter"),
@@ -551,6 +565,7 @@ impl Editor {
 
     fn load(&mut self, hwnd: HWND, img: Image, path: Option<PathBuf>) {
         self.page = None;
+        self.vid = None;
         self.doc = Some(Document::new(img));
         self.path = path;
         self.crop = None;
@@ -567,6 +582,29 @@ impl Editor {
         if self.text_mode {
             self.ensure_ocr(hwnd);
         }
+        invalidate(hwnd);
+    }
+
+    /// Shows a screen recording in the player.
+    fn load_video(&mut self, hwnd: HWND, path: PathBuf) {
+        self.page = None;
+        self.doc = None;
+        self.crop = None;
+        self.live = None;
+        self.live_shape = None;
+        self.drag = Drag::None;
+        self.text_mode = false;
+        self.ocr = OcrState::Idle;
+        self.sel = None;
+        self.tool = Tool::None;
+        self.ruler = None;
+        self.protractor = None;
+        self.video = true;
+        self.path = Some(path.clone());
+        self.update_title(hwnd);
+        self.layout();
+        let area = self.canvas_rect();
+        self.vid = Some(VideoView::open(hwnd, path, area, self.dpi));
         invalidate(hwnd);
     }
 
@@ -702,18 +740,31 @@ impl Editor {
         let more = dp(48.0, d);
         self.items.push(Item { cmd: Cmd::More, rect: Rect::new(w - more, 0, more, row), kind: Kind::Icon });
         let has_doc = self.doc.is_some();
+        let has_vid = self.vid.is_some();
         let mut right_start = w - more;
-        if has_doc && self.crop.is_none() {
+        if (has_doc || has_vid) && self.crop.is_none() {
             let sep = dp(13.0, d);
             self.seps.push(Rect::new(w - more - sep / 2 - 1, dp(14.0, d), 1, row - dp(28.0, d)));
-            let mut rx = w - more - sep - 3 * b - 2 * gap;
+            // Recordings get an arrow next to "Copy" with the other formats.
+            let split = if has_vid { dp(20.0, d) } else { 0 };
+            let mut rx = w - more - sep - 3 * b - 2 * gap - split;
             right_start = rx;
             for cmd in [Cmd::Save, Cmd::Copy, Cmd::Share] {
                 self.items.push(Item { cmd, rect: Rect::new(rx, top, b, b), kind: Kind::Icon });
                 rx += b + gap;
+                if cmd == Cmd::Copy && has_vid {
+                    rx -= gap;
+                    self.items.push(Item { cmd: Cmd::CopyMenu, rect: Rect::new(rx, top, split, b), kind: Kind::Split });
+                    rx += split + gap;
+                }
             }
         }
         if !has_doc {
+            let area = self.canvas_rect();
+            let dpi = self.dpi;
+            if let Some(v) = self.vid.as_mut() {
+                v.layout(area, dpi);
+            }
             return;
         }
         // Centre: pen, highlighter, eraser, shapes | crop, text actions | undo, redo.
@@ -898,7 +949,7 @@ impl Editor {
                     let tb = Rect::new(0, 0, w, self.toolbar_h);
                     c.set_rect(tb, self.pal.window.premul());
                     // The empty window is one plain surface, like the Snipping Tool's.
-                    let bg = if self.doc.is_some() { self.pal.canvas } else { self.pal.window };
+                    let bg = if self.doc.is_some() || self.vid.is_some() { self.pal.canvas } else { self.pal.window };
                     c.set_rect(area, bg.premul());
                 }
                 self.draw_image(&mut buf, area);
@@ -907,6 +958,9 @@ impl Editor {
                     c.set_clip(area);
                     if self.doc.is_some() {
                         self.draw_overlays(&mut c);
+                    } else if let Some(v) = self.vid.as_mut() {
+                        v.paint(&mut c, &mut self.text, &self.pal, self.dpi);
+                        self.draw_banner(&mut c);
                     } else {
                         self.draw_empty(&mut c, area);
                     }
@@ -1158,7 +1212,7 @@ impl Editor {
         for s in &self.seps {
             c.fill_rect(*s, pal.divider);
         }
-        if self.doc.is_some() {
+        if self.doc.is_some() || self.vid.is_some() {
             if self.toolbar_h > dp(48.0, d) {
                 c.fill_rect(Rect::new(0, dp(48.0, d), self.size.0, 1), pal.divider);
             }
@@ -1320,6 +1374,10 @@ impl Editor {
                         let chev = Rect::new(r.right() - dp(20.0, d), r.y, dp(10.0, d), r.h);
                         icons::draw_centered(c, Icon::ChevronDown, chev, dpf(10.0, d), pal.text_secondary);
                     }
+                }
+                Kind::Split => {
+                    button_bg(c, r, &pal, hover, pressed, false, rad);
+                    icons::draw_centered(c, Icon::ChevronDown, r, dpf(8.0, d), fg);
                 }
                 Kind::Icon => {
                     if it.cmd == Cmd::CropApply {
@@ -1816,6 +1874,12 @@ impl Editor {
             }
             return;
         }
+        if let Some(v) = self.vid.as_mut() {
+            if self.page.is_none() && v.mouse_down(x, y) {
+                invalidate(hwnd);
+            }
+            return;
+        }
         if !self.canvas_rect().contains(x, y) || self.doc.is_none() {
             return;
         }
@@ -1944,6 +2008,11 @@ impl Editor {
             }
             Drag::None => {}
         }
+        if let Some(v) = self.vid.as_mut() {
+            if v.mouse_move(x, y) {
+                invalidate(hwnd);
+            }
+        }
         let h = self.hit_item(x, y).map(|i| i.cmd).filter(|c| self.enabled(*c));
         self.set_hover(hwnd, h);
         if self.tool == Tool::Eraser {
@@ -1955,6 +2024,11 @@ impl Editor {
 
     fn mouse_up(&mut self, hwnd: HWND, x: i32, y: i32) {
         unsafe { ReleaseCapture() };
+        if let Some(v) = self.vid.as_mut() {
+            if v.mouse_up() {
+                invalidate(hwnd);
+            }
+        }
         if let Some(p) = self.pressed.take() {
             invalidate(hwnd);
             if self.hit_item(x, y).map(|i| i.cmd) == Some(p) {
@@ -2159,10 +2233,28 @@ impl Editor {
             Cmd::Crop => self.enter_crop(hwnd),
             Cmd::CropApply => self.exit_crop(hwnd, true),
             Cmd::CropCancel => self.exit_crop(hwnd, false),
+            Cmd::Copy if self.vid.is_some() => {
+                if let Some(msg) = self.vid.as_mut().and_then(|v| v.copy_default(hwnd)) {
+                    self.flash(hwnd, msg);
+                }
+                invalidate(hwnd);
+            }
             Cmd::Copy => self.copy(hwnd),
+            Cmd::CopyMenu => {
+                if !popup_recently_closed() {
+                    let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
+                    defer(move || copy_menu(hwnd, anchor));
+                }
+            }
+            Cmd::Save if self.vid.is_some() => defer(move || save_video(hwnd, 1)),
             Cmd::Save => defer(move || {
                 save_as(hwnd);
             }),
+            Cmd::Share if self.vid.is_some() => {
+                if let Some(p) = self.vid.as_ref().map(|v| v.path.clone()) {
+                    defer(move || crate::share::share_file(hwnd, &p));
+                }
+            }
             Cmd::Share => defer(move || share(hwnd)),
             Cmd::Mode | Cmd::Delay | Cmd::Zoom | Cmd::More => {
                 if popup_recently_closed() {
@@ -2200,6 +2292,23 @@ impl Editor {
         if vk == VK_RETURN as u32 && self.crop.is_some() {
             self.exit_crop(hwnd, true);
             return true;
+        }
+        if let Some(v) = self.vid.as_mut() {
+            if !c && v.key(vk) {
+                invalidate(hwnd);
+                return true;
+            }
+            match vk {
+                0x43 if c => {
+                    self.command(hwnd, Cmd::Copy);
+                    return true;
+                }
+                0x53 if c => {
+                    self.command(hwnd, Cmd::Save);
+                    return true;
+                }
+                _ => {}
+            }
         }
         if !c {
             return false;
@@ -2488,6 +2597,9 @@ impl WindowProc for Editor {
             WM_MOUSELEAVE => {
                 self.tracking = false;
                 self.mouse = (-1000, -1000);
+                if let Some(v) = self.vid.as_mut() {
+                    v.mouse_leave();
+                }
                 self.set_hover(hwnd, None);
                 invalidate(hwnd);
                 Some(0)
@@ -2547,6 +2659,28 @@ impl WindowProc for Editor {
                 self.ocr_done(hwnd);
                 Some(0)
             }
+            WM_APP_VIDEO => {
+                if let Some(v) = self.vid.as_mut() {
+                    v.on_player();
+                    let area = self.canvas_rect();
+                    invalidate_rect(hwnd, area);
+                }
+                Some(0)
+            }
+            WM_APP_EXPORT => {
+                if let Some(msg) = self.vid.as_mut().and_then(|v| v.export_done(hwnd)) {
+                    self.flash(hwnd, msg);
+                }
+                invalidate(hwnd);
+                Some(0)
+            }
+            WM_TIMER if wp == TIMER_EXPORT => {
+                if self.vid.is_none() {
+                    unsafe { KillTimer(hwnd, TIMER_EXPORT) };
+                }
+                invalidate(hwnd);
+                Some(0)
+            }
             WM_TIMER if wp == TIMER_TIP => {
                 unsafe { KillTimer(hwnd, TIMER_TIP) };
                 if let Some(cmd) = self.hover {
@@ -2598,9 +2732,17 @@ impl WindowProc for Editor {
 // --- Deferred actions (run outside the window procedure) ---------------------------------------
 
 fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
-    let Some((pal, dpi, has_doc, ruler, prot, zoom)) =
-        with_editor(hwnd, |e| (e.pal, e.dpi, e.doc.is_some(), e.ruler.is_some(), e.protractor.is_some(), e.zoom))
-    else {
+    let Some((pal, dpi, has_doc, ruler, prot, zoom, video_path)) = with_editor(hwnd, |e| {
+        (
+            e.pal,
+            e.dpi,
+            e.doc.is_some(),
+            e.ruler.is_some(),
+            e.protractor.is_some(),
+            e.zoom,
+            e.vid.as_ref().map(|v| v.path.clone()),
+        )
+    }) else {
         return;
     };
     let s = t();
@@ -2629,7 +2771,7 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
                 MenuItem::separator(),
                 MenuItem::new(4, s.open_file).icon(Icon::Folder).shortcut("Ctrl+O"),
                 MenuItem::new(5, es.open_screenshots).icon(Icon::Picture),
-                MenuItem::new(6, s.open_with).icon(Icon::OpenWith).enabled(has_doc),
+                MenuItem::new(6, s.open_with).icon(Icon::OpenWith).enabled(has_doc || video_path.is_some()),
                 MenuItem::new(7, s.print).icon(Icon::Print).shortcut("Ctrl+P").enabled(has_doc),
                 MenuItem::separator(),
                 MenuItem::new(8, s.settings).icon(Icon::Settings),
@@ -2683,7 +2825,7 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
             4 => open_file(hwnd),
             5 => actions::open_folder(hwnd, &paths::screenshots_dir()),
             6 => {
-                if let Some(p) = with_editor(hwnd, |e| e.external_file()).flatten() {
+                if let Some(p) = video_path.or_else(|| with_editor(hwnd, |e| e.external_file()).flatten()) {
                     actions::open_with(hwnd, &p);
                 }
             }
@@ -2806,12 +2948,63 @@ fn save_as(hwnd: HWND) -> bool {
 }
 
 fn open_path(hwnd: HWND, path: PathBuf) {
+    if video::is_video(&path) {
+        with_editor(hwnd, |e| e.load_video(hwnd, path));
+        return;
+    }
     match encode::load(&path) {
         Ok(img) => {
             with_editor(hwnd, |e| e.load(hwnd, img, Some(path)));
         }
         Err(_) => kirie_core::win::error_box(hwnd, "Kirie", t().open_failed),
     }
+}
+
+/// The formats under the arrow next to "Copy" (recordings).
+fn copy_menu(hwnd: HWND, anchor: Rect) {
+    let Some((pal, dpi)) = with_editor(hwnd, |e| (e.pal, e.dpi)) else { return };
+    let s = video::vs();
+    let default = settings::current().video_copy;
+    let key = |c: settings::VideoCopy| if c == default { "Ctrl+C" } else { "" };
+    let items = vec![
+        MenuItem::new(1, s.copy_gif).icon(Icon::Copy).shortcut(key(settings::VideoCopy::Gif)),
+        MenuItem::new(2, s.copy_mp4).shortcut(key(settings::VideoCopy::Mp4)),
+        MenuItem::new(3, s.copy_small),
+        MenuItem::new(4, s.copy_frame).icon(Icon::Picture),
+        MenuItem::separator(),
+        MenuItem::new(5, s.save_gif).icon(Icon::Save),
+        MenuItem::new(6, s.save_small),
+    ];
+    let Some(id) = show_menu_right(hwnd, anchor, items, pal, dpi) else { return };
+    let how = match id {
+        1 => CopyAs::Gif,
+        2 => CopyAs::Mp4,
+        3 => CopyAs::Small,
+        4 => CopyAs::Frame,
+        5 | 6 => {
+            save_video(hwnd, if id == 5 { 2 } else { 3 });
+            return;
+        }
+        _ => return,
+    };
+    with_editor(hwnd, |e| {
+        if let Some(msg) = e.vid.as_mut().and_then(|v| v.copy_as(hwnd, how)) {
+            e.flash(hwnd, msg);
+        }
+        invalidate(hwnd);
+    });
+}
+
+/// "Save as" for a recording, with file type `index` preselected (1 MP4, 2 GIF, 3 light MP4).
+fn save_video(hwnd: HWND, index: u32) {
+    let Some(stem) = with_editor(hwnd, |e| e.vid.as_ref().map(|v| v.stem())).flatten() else { return };
+    let Some((dest, kind)) = video::ask_save(hwnd, &stem, index) else { return };
+    with_editor(hwnd, |e| {
+        if let Some(msg) = e.vid.as_mut().and_then(|v| v.save_to(hwnd, dest, kind)) {
+            e.flash(hwnd, msg);
+        }
+        invalidate(hwnd);
+    });
 }
 
 fn open_file(hwnd: HWND) {

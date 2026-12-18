@@ -10,7 +10,7 @@ use std::ptr::null;
 
 use kirie_core::hotkey::{self as hk, Hotkey};
 use kirie_core::i18n::{lang, t, Lang, LangSetting};
-use kirie_core::settings::{self, Settings};
+use kirie_core::settings::{self, GifQuality, Settings, VideoCopy};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{Palette, ThemeMode};
 use kirie_core::ui::{back_arrow, button_bg, chevron, hyperlink, radio, slider, slider_value, standard_button, toggle};
@@ -18,6 +18,7 @@ use kirie_core::win::{dp, dpf, wide};
 use kirie_core::{paths, Canvas, Color, Rect, VERSION};
 
 use crate::strings;
+use crate::video;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_UP,
@@ -229,9 +230,12 @@ enum Exp {
     Recs,
     Theme,
     Lang,
+    /// What "Copy" puts on the clipboard for recordings.
+    VideoCopy,
+    GifQuality,
 }
 
-const EXP_COUNT: usize = 5;
+const EXP_COUNT: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Folder {
@@ -275,6 +279,8 @@ enum Hit {
     Link(Link),
     /// The key caps of a shortcut: click to record a new one.
     Keys(Action),
+    VideoCopy(VideoCopy),
+    Gif(GifQuality),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -328,19 +334,21 @@ fn lang_label(l: LangSetting) -> &'static str {
     }
 }
 
-fn radio_labels(e: Exp) -> [&'static str; 3] {
-    if e == Exp::Lang {
-        LANGS.map(lang_label)
-    } else {
-        THEMES.map(theme_label)
+fn radio_labels(e: Exp) -> Vec<&'static str> {
+    match e {
+        Exp::Lang => LANGS.map(lang_label).to_vec(),
+        Exp::VideoCopy => VideoCopy::ALL.map(video::copy_label).to_vec(),
+        Exp::GifQuality => GifQuality::ALL.map(video::quality_label).to_vec(),
+        _ => THEMES.map(theme_label).to_vec(),
     }
 }
 
-fn radio_hits(e: Exp) -> [Hit; 3] {
-    if e == Exp::Lang {
-        LANGS.map(Hit::Lang)
-    } else {
-        THEMES.map(Hit::Theme)
+fn radio_hits(e: Exp) -> Vec<Hit> {
+    match e {
+        Exp::Lang => LANGS.map(Hit::Lang).to_vec(),
+        Exp::VideoCopy => VideoCopy::ALL.map(Hit::VideoCopy).to_vec(),
+        Exp::GifQuality => GifQuality::ALL.map(Hit::Gif).to_vec(),
+        _ => THEMES.map(Hit::Theme).to_vec(),
     }
 }
 
@@ -529,10 +537,10 @@ impl Builder<'_> {
     }
 
     fn radios(&mut self, e: Exp, measure: &mut dyn FnMut(&str, i32, i32) -> i32) {
-        let r = self.child(Kind::Radios(e), 2.0 * RADIO_PAD + 3.0 * RADIO_ROW);
         let labels = radio_labels(e);
         let hits = radio_hits(e);
-        for i in 0..3 {
+        let r = self.child(Kind::Radios(e), 2.0 * RADIO_PAD + labels.len() as f32 * RADIO_ROW);
+        for i in 0..labels.len() {
             let row = radio_row(r, i, self.dpi);
             let lw = measure(labels[i], self.d(14.0), NORMAL);
             let hit = Rect::new(row.x - self.d(4.0), row.y, self.d(28.0) + lw + self.d(12.0), row.h);
@@ -701,6 +709,17 @@ impl SettingsPage {
             b.folder(Folder::Recs);
         }
         b.gap(CARD_GAP);
+        let vs = video::vs();
+        b.card(vs.copy_setting, vs.copy_setting_desc, None, Some(Exp::VideoCopy));
+        if is_open(Exp::VideoCopy) {
+            b.radios(Exp::VideoCopy, measure);
+        }
+        b.gap(CARD_GAP);
+        b.card(vs.quality_setting, vs.quality_setting_desc, None, Some(Exp::GifQuality));
+        if is_open(Exp::GifQuality) {
+            b.radios(Exp::GifQuality, measure);
+        }
+        b.gap(CARD_GAP);
         b.gap(SECTION_GAP - CARD_GAP);
 
         b.section(s.sec_shortcuts);
@@ -832,6 +851,8 @@ impl SettingsPage {
             Hit::Width => {}
             Hit::Theme(m) => settings::update(|s| s.theme = m),
             Hit::Lang(l) => settings::update(|s| s.language = l),
+            Hit::VideoCopy(v) => settings::update(|s| s.video_copy = v),
+            Hit::Gif(q) => settings::update(|s| s.gif_quality = q),
             Hit::Link(l) => shell_open(owner, l.url()),
         }
         PageEvent::Redraw
@@ -957,6 +978,8 @@ impl SettingsPage {
                             let value = match e {
                                 Exp::Theme => theme_label(st.theme),
                                 Exp::Lang => lang_label(st.language),
+                                Exp::VideoCopy => video::copy_label(st.video_copy),
+                                Exp::GifQuality => video::quality_label(st.gif_quality),
                                 _ => "",
                             };
                             let vr = Rect::new(r.x, r.y, r.w - d(56.0), r.h);
@@ -1023,11 +1046,13 @@ impl SettingsPage {
                     draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
                     let labels = radio_labels(e);
                     let hits = radio_hits(e);
-                    for j in 0..3 {
+                    for j in 0..hits.len() {
                         let row = radio_row(r, j, dpi);
                         let selected = match hits[j] {
                             Hit::Theme(m) => st.theme == m,
                             Hit::Lang(l) => st.language == l,
+                            Hit::VideoCopy(v) => st.video_copy == v,
+                            Hit::Gif(q) => st.gif_quality == q,
                             _ => false,
                         };
                         let rs = d(20.0);
@@ -1214,6 +1239,8 @@ mod tests {
         let radios = dp(CHILD_GAP, 96) + dp(2.0 * RADIO_PAD + 3.0 * RADIO_ROW, 96);
         assert_eq!(page(open(&[Exp::Theme, Exp::Lang])).content_h, closed + 2 * radios);
         assert_eq!(page(open(&[Exp::Shots, Exp::Outline])).content_h, closed + 3 * one);
+        let two = dp(CHILD_GAP, 96) + dp(2.0 * RADIO_PAD + 2.0 * RADIO_ROW, 96);
+        assert_eq!(page(open(&[Exp::VideoCopy, Exp::GifQuality])).content_h, closed + two + radios);
     }
 
     #[test]

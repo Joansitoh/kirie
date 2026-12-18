@@ -439,6 +439,9 @@ pub fn execute(cmd: Command) {
         Command::Snip(mode) => request_snip(Source::Shortcut, mode, 0),
         Command::Record => request_record(Source::Shortcut),
         Command::Text => request_text(),
+        Command::File(path) if kirie_editor::is_video(&path) => {
+            kirie_editor::open_video(path, true);
+        }
         Command::File(path) => match encode::load(&path) {
             Ok(img) => {
                 kirie_editor::open(Some(img), Some(path));
@@ -632,9 +635,9 @@ fn recording_done(outcome: kirie_record::Outcome) {
                     None => return,
                 }
             }
-            if settings::current().show_toast {
-                toast::show_video(rec.thumb, rec.path);
-            }
+            // Like the Snipping Tool, the recording opens in the editor, ready to play, copy
+            // (as a GIF by default) or share.
+            kirie_editor::open_video(rec.path, settings::current().multiple_windows);
         }
         kirie_record::Outcome::Failed(err) => {
             let msg = format!("{}\n\n{err}", kirie_record::strings::s().failed);
