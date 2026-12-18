@@ -1054,7 +1054,7 @@ impl SettingsPage {
                     Folder::Shots => paths::screenshots_dir(),
                     Folder::Recs => paths::recordings_dir(),
                 };
-                shell_open(owner, &dir.display().to_string());
+                kirie_core::win::open_folder(owner, &dir);
             }
             Hit::Swatch(i) => {
                 let c = OUTLINE_COLORS[i];
