@@ -10,21 +10,25 @@ use std::ptr::null;
 
 use kirie_core::hotkey::{self as hk, Hotkey};
 use kirie_core::i18n::{lang, t, Lang, LangSetting};
-use kirie_core::settings::{self, GifQuality, Settings, VideoCopy};
+use kirie_core::settings::{self, GifQuality, NamePattern, Settings, ShotFormat, VideoCopy};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
-use kirie_core::theme::{Palette, ThemeMode};
-use kirie_core::ui::{back_arrow, button_bg, chevron, hyperlink, radio, slider, slider_value, standard_button, toggle};
-use kirie_core::win::{dp, dpf, wide};
+use kirie_core::theme::{current_palette, Palette, ThemeMode};
+use kirie_core::ui::{
+    back_arrow, button_bg, chevron, hyperlink, radio, show_menu, slider, slider_value, standard_button, toggle,
+    MenuItem,
+};
+use kirie_core::win::{defer, dp, dpf, wide};
 use kirie_core::{paths, Canvas, Color, Rect, VERSION};
 
-use crate::strings;
 use crate::video;
-use windows_sys::Win32::Foundation::HWND;
+use crate::{actions, strings};
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SW_SHOWNORMAL};
 
 const REPO_URL: &str = "https://github.com/Joansitoh/kirie";
 const LICENSE_URL: &str = "https://github.com/Joansitoh/kirie/blob/main/LICENSE";
@@ -80,6 +84,10 @@ const CHEVRON_DX: f32 = 25.0;
 const BUTTON_DX: f32 = 178.0;
 const BUTTON_W: f32 = 105.0;
 const BUTTON_H: f32 = 32.0;
+/// Space between the buttons of a folder row.
+const BUTTON_GAP: f32 = 8.0;
+/// Narrowest drop-down button.
+const DROPDOWN_MIN_W: f32 = 120.0;
 /// Right edge of child-row controls, from the card's right edge.
 const CHILD_RIGHT: f32 = 73.0;
 const SWATCH: f32 = 28.0;
@@ -116,6 +124,8 @@ enum Key {
     HkRec,
     HkText,
     Startup,
+    Monthly,
+    SaveEdits,
 }
 
 impl Key {
@@ -133,6 +143,8 @@ impl Key {
             Key::HkRec => &mut s.hotkey_record,
             Key::HkText => &mut s.hotkey_text,
             Key::Startup => &mut s.start_with_windows,
+            Key::Monthly => &mut s.monthly_folders,
+            Key::SaveEdits => &mut s.save_edits,
         }
     }
 
@@ -243,6 +255,92 @@ enum Folder {
     Recs,
 }
 
+impl Folder {
+    /// The custom folder setting is in use.
+    fn is_custom(self, s: &Settings) -> bool {
+        match self {
+            Folder::Shots => !s.shots_dir.trim().is_empty(),
+            Folder::Recs => !s.recs_dir.trim().is_empty(),
+        }
+    }
+
+    /// Stores a custom folder; an empty value goes back to the default one.
+    fn set(self, s: &mut Settings, value: String) {
+        match self {
+            Folder::Shots => s.shots_dir = value,
+            Folder::Recs => s.recs_dir = value,
+        }
+    }
+}
+
+/// A setting picked from a short list with a drop-down button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    NamePattern,
+    ShotFormat,
+}
+
+impl Choice {
+    fn count(self) -> usize {
+        match self {
+            Choice::NamePattern => NamePattern::ALL.len(),
+            Choice::ShotFormat => ShotFormat::ALL.len(),
+        }
+    }
+
+    fn label(self, i: usize) -> &'static str {
+        let es = strings::s();
+        match self {
+            Choice::NamePattern => match NamePattern::ALL[i] {
+                NamePattern::Classic => es.pattern_classic,
+                NamePattern::Compact => es.pattern_compact,
+                NamePattern::WithApp => es.pattern_app,
+            },
+            Choice::ShotFormat => match ShotFormat::ALL[i] {
+                ShotFormat::Png => "PNG",
+                ShotFormat::Jpg => "JPG",
+            },
+        }
+    }
+
+    /// Index of the current value.
+    fn current(self, s: &Settings) -> usize {
+        match self {
+            Choice::NamePattern => NamePattern::ALL.iter().position(|p| *p == s.name_pattern),
+            Choice::ShotFormat => ShotFormat::ALL.iter().position(|f| *f == s.shot_format),
+        }
+        .unwrap_or(0)
+    }
+
+    fn set(self, s: &mut Settings, i: usize) {
+        match self {
+            Choice::NamePattern => s.name_pattern = NamePattern::ALL[i.min(NamePattern::ALL.len() - 1)],
+            Choice::ShotFormat => s.shot_format = ShotFormat::ALL[i.min(ShotFormat::ALL.len() - 1)],
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Choice::NamePattern => strings::s().name_pattern,
+            Choice::ShotFormat => strings::s().shot_format,
+        }
+    }
+
+    /// Sample file name of option `i` (empty when the option needs none).
+    fn sample(self, i: usize, s: &Settings) -> String {
+        match self {
+            Choice::NamePattern => sample_name(NamePattern::ALL[i], s.shot_format),
+            Choice::ShotFormat => String::new(),
+        }
+    }
+}
+
+/// What an automatically saved screenshot would be called now with `pattern`.
+fn sample_name(pattern: NamePattern, format: ShotFormat) -> String {
+    let stem = paths::format_name(pattern, t().file_prefix, Some(strings::s().sample_app), &paths::local_time());
+    format!("{stem}.{}", format.extension())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     Repo,
@@ -281,6 +379,12 @@ enum Hit {
     Keys(Action),
     VideoCopy(VideoCopy),
     Gif(GifQuality),
+    /// Picks another folder.
+    ChangeFolder(Folder),
+    /// Goes back to the default folder.
+    ResetFolder(Folder),
+    /// Drop-down button.
+    Choice(Choice),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -308,6 +412,22 @@ enum Kind {
     Version,
     Copyright,
     Link(Link),
+    /// Expander child: a list setting with a drop-down button.
+    Choice(Choice),
+    /// Expander child: a toggle setting.
+    ChildToggle {
+        title: &'static str,
+        desc: &'static str,
+        key: Key,
+    },
+}
+
+/// Rows that sit inside an expander, under its header.
+fn is_child(k: &Kind) -> bool {
+    matches!(
+        k,
+        Kind::Folder(_) | Kind::Swatches | Kind::Width | Kind::Radios(_) | Kind::Choice(_) | Kind::ChildToggle { .. }
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -375,6 +495,25 @@ fn folder_button(row: Rect, dpi: u32) -> Rect {
     Rect::new(row.right() - dp(BUTTON_DX, dpi), row.y + (row.h - h) / 2, dp(BUTTON_W, dpi), h)
 }
 
+/// "Change…" button, left of "Open folder".
+fn change_button(row: Rect, dpi: u32) -> Rect {
+    let b = folder_button(row, dpi);
+    Rect::new(b.x - dp(BUTTON_GAP, dpi) - b.w, b.y, b.w, b.h)
+}
+
+/// "Reset" button, left of "Change…".
+fn reset_button(row: Rect, dpi: u32) -> Rect {
+    let b = change_button(row, dpi);
+    Rect::new(b.x - dp(BUTTON_GAP, dpi) - b.w, b.y, b.w, b.h)
+}
+
+/// Drop-down button `w` pixels wide, right-aligned with the folder buttons.
+fn dropdown_rect(row: Rect, w: i32, dpi: u32) -> Rect {
+    let h = dp(BUTTON_H, dpi);
+    let right = row.right() - dp(CHILD_RIGHT, dpi);
+    Rect::new(right - w, row.y + (row.h - h) / 2, w, h)
+}
+
 fn swatch_rect(row: Rect, i: usize, dpi: u32) -> Rect {
     let (sz, gap) = (dp(SWATCH, dpi), dp(SWATCH_GAP, dpi));
     let n = OUTLINE_COLORS.len() as i32;
@@ -439,6 +578,43 @@ fn draw_card(c: &mut Canvas, r: Rect, (top, bottom): (bool, bool), fill: Color, 
     if !bottom {
         c.fill_rect(Rect::new(r.x, r.bottom() - 1, r.w, 1).intersect(&old), border);
     }
+}
+
+/// Repaints a window after a deferred change (menus and dialogs run outside the page).
+fn repaint(owner: HWND) {
+    unsafe {
+        if IsWindow(owner) != 0 {
+            InvalidateRect(owner, null(), 0);
+        }
+    }
+}
+
+/// Shows the options of a drop-down below its button (`anchor`, screen coordinates).
+fn choice_menu(owner: HWND, choice: Choice, anchor: Rect, dpi: u32) {
+    if unsafe { IsWindow(owner) } == 0 {
+        return;
+    }
+    let st = settings::current();
+    let cur = choice.current(&st);
+    let items = (0..choice.count())
+        .map(|i| MenuItem::new(i as u32 + 1, choice.label(i)).checked(i == cur).shortcut(&choice.sample(i, &st)))
+        .collect();
+    if let Some(id) = show_menu(owner, anchor, items, current_palette(), dpi) {
+        settings::update(|s| choice.set(s, (id as usize).saturating_sub(1)));
+    }
+    repaint(owner);
+}
+
+/// Asks for a new folder and stores it. Choosing the default folder clears the setting.
+fn change_folder(owner: HWND, f: Folder) {
+    let (current, default) = match f {
+        Folder::Shots => (paths::screenshots_dir(), paths::default_screenshots_dir()),
+        Folder::Recs => (paths::recordings_dir(), paths::default_dir(paths::Media::Recording)),
+    };
+    let Some(dir) = actions::pick_folder(owner, &current) else { return };
+    let value = if dir == default { String::new() } else { dir.display().to_string() };
+    settings::update(|s| f.set(s, value));
+    repaint(owner);
 }
 
 fn shell_open(owner: HWND, target: &str) {
@@ -519,10 +695,27 @@ impl Builder<'_> {
         r
     }
 
-    fn folder(&mut self, f: Folder) {
+    /// Folder row: "Open folder", "Change…" and, for a custom folder, "Reset".
+    fn folder(&mut self, f: Folder, custom: bool) {
         let r = self.child(Kind::Folder(f), CHILD_H);
         let b = folder_button(r, self.dpi);
         self.hits.push((b, Hit::OpenFolder(f)));
+        self.hits.push((change_button(r, self.dpi), Hit::ChangeFolder(f)));
+        if custom {
+            self.hits.push((reset_button(r, self.dpi), Hit::ResetFolder(f)));
+        }
+    }
+
+    /// A list setting with a drop-down button `w` pixels wide.
+    fn choice(&mut self, c: Choice, w: i32) {
+        let r = self.child(Kind::Choice(c), CHILD_H);
+        self.hits.push((dropdown_rect(r, w, self.dpi), Hit::Choice(c)));
+    }
+
+    /// A toggle setting inside an expander.
+    fn child_toggle(&mut self, title: &'static str, desc: &'static str, key: Key) {
+        let r = self.child(Kind::ChildToggle { title, desc, key }, CHILD_H);
+        self.hits.push((toggle_hit(r, self.dpi), Hit::Toggle(key)));
     }
 
     fn outline(&mut self) {
@@ -567,8 +760,9 @@ pub struct SettingsPage {
     dragging: bool,
     last_pos: Option<(i32, i32)>,
     version: String,
-    /// Displayed folders, refreshed when the language (and so the recordings folder) changes.
-    paths_lang: Option<Lang>,
+    /// Displayed folders, refreshed when the language (which names the default recordings
+    /// folder) or the custom folders change.
+    paths_key: Option<(Lang, String, String)>,
     shots_path: String,
     recs_path: String,
     /// Shortcut being recorded (keys arrive through [`SettingsPage::key_captured`]).
@@ -604,7 +798,7 @@ impl SettingsPage {
             dragging: false,
             last_pos: None,
             version: format!("Kirie {VERSION}"),
-            paths_lang: None,
+            paths_key: None,
             shots_path: String::new(),
             recs_path: String::new(),
             capturing: None,
@@ -679,6 +873,11 @@ impl SettingsPage {
         let cx = if avail > cw { (width - cw) / 2 } else { margin };
         let st = settings::current();
         let keys_w = Action::ALL.map(|a| self.keys_width(a, &st, dpi, measure));
+        let choice_w = [Choice::NamePattern, Choice::ShotFormat].map(|c| {
+            let widest = (0..c.count()).map(|i| measure(c.label(i), d(14.0), NORMAL)).max().unwrap_or(0);
+            (widest + d(12.0) + d(36.0)).max(d(DROPDOWN_MIN_W))
+        });
+        let es = strings::s();
         let mut b = Builder { items: &mut self.items, hits: &mut self.hits, dpi, x: cx, w: cw, y: 0 };
 
         let title = Rect::new(cx, d(TITLE_Y), cw, d(TITLE_H));
@@ -690,7 +889,11 @@ impl SettingsPage {
         b.toggle_card(s.auto_copy, s.auto_copy_desc, Key::AutoCopy);
         b.card(s.auto_save, "", Some(Key::AutoSave), Some(Exp::Shots));
         if is_open(Exp::Shots) {
-            b.folder(Folder::Shots);
+            b.folder(Folder::Shots, Folder::Shots.is_custom(&st));
+            b.choice(Choice::NamePattern, choice_w[0]);
+            b.choice(Choice::ShotFormat, choice_w[1]);
+            b.child_toggle(es.monthly_folders, es.monthly_folders_desc, Key::Monthly);
+            b.child_toggle(es.save_edits, es.save_edits_desc, Key::SaveEdits);
         }
         b.gap(CARD_GAP);
         b.toggle_card(s.ask_save, "", Key::AskSave);
@@ -706,7 +909,7 @@ impl SettingsPage {
         b.section(s.sec_record);
         b.card(s.rec_auto_save, "", Some(Key::RecAutoSave), Some(Exp::Recs));
         if is_open(Exp::Recs) {
-            b.folder(Folder::Recs);
+            b.folder(Folder::Recs, Folder::Recs.is_custom(&st));
         }
         b.gap(CARD_GAP);
         let vs = video::vs();
@@ -723,7 +926,6 @@ impl SettingsPage {
         b.gap(SECTION_GAP - CARD_GAP);
 
         b.section(s.sec_shortcuts);
-        let es = strings::s();
         b.keys_card(es.keys_snip, es.keys_snip_desc, Key::HkWin, Action::Snip, keys_w[0]);
         b.keys_card(es.keys_record, es.keys_record_desc, Key::HkRec, Action::Record, keys_w[1]);
         b.keys_card(es.keys_text, es.keys_text_desc, Key::HkText, Action::Text, keys_w[2]);
@@ -768,12 +970,22 @@ impl SettingsPage {
     }
 
     fn refresh_paths(&mut self) {
-        let l = lang();
-        if self.paths_lang != Some(l) {
-            self.paths_lang = Some(l);
-            self.shots_path = paths::screenshots_dir().display().to_string();
+        let st = settings::current();
+        let key = (lang(), st.shots_dir, st.recs_dir);
+        if self.paths_key.as_ref() != Some(&key) {
+            self.paths_key = Some(key);
+            self.shots_path = paths::screenshots_path().display().to_string();
             self.recs_path = paths::recordings_path().display().to_string();
         }
+    }
+
+    /// Screen rectangle of a control, for anchoring its menu.
+    fn screen_rect(&self, owner: HWND, h: Hit) -> Rect {
+        let r = self.hits.iter().find(|(_, x)| *x == h).map(|(r, _)| *r).unwrap_or_default();
+        let r = r.offset(self.area.x, self.area.y - self.scroll);
+        let mut pt = POINT { x: r.x, y: r.y };
+        unsafe { ClientToScreen(owner, &mut pt) };
+        Rect::new(pt.x, pt.y, r.w, r.h)
     }
 
     fn set_scroll(&mut self, v: i32) -> bool {
@@ -854,6 +1066,12 @@ impl SettingsPage {
             Hit::VideoCopy(v) => settings::update(|s| s.video_copy = v),
             Hit::Gif(q) => settings::update(|s| s.gif_quality = q),
             Hit::Link(l) => shell_open(owner, l.url()),
+            Hit::ChangeFolder(f) => defer(move || change_folder(owner, f)),
+            Hit::ResetFolder(f) => settings::update(|s| f.set(s, String::new())),
+            Hit::Choice(c) => {
+                let (anchor, dpi) = (self.screen_rect(owner, h), self.dpi);
+                defer(move || choice_menu(owner, c, anchor, dpi));
+            }
         }
         PageEvent::Redraw
     }
@@ -1000,10 +1218,14 @@ impl SettingsPage {
                     }
                 }
                 Kind::Folder(f) => {
-                    draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
+                    let last = !self.items.get(i + 1).is_some_and(|n| is_child(&n.kind));
+                    draw_card(c, r, (false, last), card_fill(pal, false), border, dpi);
                     let br = folder_button(r, dpi);
+                    let cr = change_button(r, dpi);
+                    let rr = reset_button(r, dpi);
+                    let custom = f.is_custom(&st);
                     let tx = r.x + d(CHILD_TEXT_X);
-                    let tw = (br.x - d(16.0) - tx).max(0);
+                    let tw = ((if custom { rr.x } else { cr.x }) - d(16.0) - tx).max(0);
                     let (label, path) = match f {
                         Folder::Shots => (s.shots_saved_in, self.shots_path.as_str()),
                         Folder::Recs => (s.recs_saved_in, self.recs_path.as_str()),
@@ -1013,6 +1235,55 @@ impl SettingsPage {
                     text.draw(c, path, pr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
                     let hover = self.hover == Some(Hit::OpenFolder(f));
                     standard_button(c, text, br, s.open_folder, pal, hover, dpi);
+                    let es = strings::s();
+                    let hover = self.hover == Some(Hit::ChangeFolder(f));
+                    standard_button(c, text, cr, es.change_folder, pal, hover, dpi);
+                    if custom {
+                        let hover = self.hover == Some(Hit::ResetFolder(f));
+                        standard_button(c, text, rr, es.reset_folder, pal, hover, dpi);
+                    }
+                }
+                Kind::Choice(ch) => {
+                    let last = !self.items.get(i + 1).is_some_and(|n| is_child(&n.kind));
+                    draw_card(c, r, (false, last), card_fill(pal, false), border, dpi);
+                    let br = self
+                        .hits
+                        .iter()
+                        .find(|(_, h)| *h == Hit::Choice(ch))
+                        .map(|(rr, _)| rr.offset(ox, oy))
+                        .unwrap_or_default();
+                    let cur = ch.current(&st);
+                    let desc = match ch {
+                        Choice::NamePattern => strings::s().name_example.replace("{0}", &ch.sample(cur, &st)),
+                        Choice::ShotFormat => strings::s().shot_format_desc.to_string(),
+                    };
+                    let tx = r.x + d(CHILD_TEXT_X);
+                    let tw = (br.x - d(16.0) - tx).max(0);
+                    let tr = Rect::new(tx, r.y + d(12.0), tw, d(20.0));
+                    text.draw(c, ch.title(), tr, fs, NORMAL, pal.text, Align::Left);
+                    let dr = Rect::new(tx, r.y + d(32.0), tw, d(16.0));
+                    text.draw(c, &desc, dr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
+                    // Drop-down button: current value and a downward chevron.
+                    let hover = self.hover == Some(Hit::Choice(ch));
+                    standard_button(c, text, br, "", pal, hover, dpi);
+                    let vr = Rect::new(br.x + d(12.0), br.y, (br.w - d(40.0)).max(0), br.h);
+                    text.draw(c, ch.label(cur), vr, fs, NORMAL, pal.text, Align::Left);
+                    let cy = br.y as f32 + br.h as f32 / 2.0;
+                    chevron(c, (br.right() - d(18.0)) as f32, cy, dpf(8.0, dpi), false, pal.text, dpi);
+                }
+                Kind::ChildToggle { title, desc, key } => {
+                    let last = !self.items.get(i + 1).is_some_and(|n| is_child(&n.kind));
+                    draw_card(c, r, (false, last), card_fill(pal, false), border, dpi);
+                    let tr = toggle_rect(r, dpi);
+                    let on = key.get(&st);
+                    toggle(c, tr.x, tr.y, on, self.hover == Some(Hit::Toggle(key)), pal, dpi);
+                    let lr = Rect::new(tr.right() + d(12.0), r.y, d(100.0), r.h);
+                    text.draw(c, if on { s.on } else { s.off }, lr, fs, NORMAL, pal.text, Align::Left);
+                    let tx = r.x + d(CHILD_TEXT_X);
+                    let tw = (tr.x - d(16.0) - tx).max(0);
+                    text.draw(c, title, Rect::new(tx, r.y + d(12.0), tw, d(20.0)), fs, NORMAL, pal.text, Align::Left);
+                    let dr = Rect::new(tx, r.y + d(32.0), tw, d(16.0));
+                    text.draw(c, desc, dr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
                 }
                 Kind::Swatches => {
                     draw_card(c, r, (false, false), card_fill(pal, false), border, dpi);
@@ -1233,12 +1504,13 @@ mod tests {
     fn expanding_adds_child_rows() {
         let closed = page(open(&[])).content_h;
         let one = dp(CHILD_GAP, 96) + dp(CHILD_H, 96);
-        assert_eq!(page(open(&[Exp::Shots])).content_h, closed + one);
+        // Folder, file name, image format, monthly folders and saving edits.
+        assert_eq!(page(open(&[Exp::Shots])).content_h, closed + 5 * one);
         assert_eq!(page(open(&[Exp::Recs])).content_h, closed + one);
         assert_eq!(page(open(&[Exp::Outline])).content_h, closed + 2 * one);
         let radios = dp(CHILD_GAP, 96) + dp(2.0 * RADIO_PAD + 3.0 * RADIO_ROW, 96);
         assert_eq!(page(open(&[Exp::Theme, Exp::Lang])).content_h, closed + 2 * radios);
-        assert_eq!(page(open(&[Exp::Shots, Exp::Outline])).content_h, closed + 3 * one);
+        assert_eq!(page(open(&[Exp::Shots, Exp::Outline])).content_h, closed + 7 * one);
         let two = dp(CHILD_GAP, 96) + dp(2.0 * RADIO_PAD + 2.0 * RADIO_ROW, 96);
         assert_eq!(page(open(&[Exp::VideoCopy, Exp::GifQuality])).content_h, closed + two + radios);
     }
@@ -1312,6 +1584,54 @@ mod tests {
         p.scroll = 50;
         assert_eq!(p.hit(x, y - 50), Some(Hit::Toggle(Key::AutoCopy)));
         assert_ne!(p.hit(x, y), Some(Hit::Toggle(Key::AutoCopy)));
+    }
+
+    #[test]
+    fn auto_save_rows() {
+        let at = |p: &SettingsPage, r: Rect| p.hit(r.x + 5, r.y + 31 + 5);
+        let mut p = page(open(&[Exp::Shots, Exp::Recs]));
+        // Tall enough for the recordings row to be on screen.
+        p.area.h = 4000;
+        let folder = card(&p, |k| *k == Kind::Folder(Folder::Shots));
+        assert_eq!(at(&p, change_button(folder, 96)), Some(Hit::ChangeFolder(Folder::Shots)));
+        // No custom folder: nothing to reset.
+        assert_eq!(at(&p, reset_button(folder, 96)), None);
+        let recs = card(&p, |k| *k == Kind::Folder(Folder::Recs));
+        assert_eq!(at(&p, change_button(recs, 96)), Some(Hit::ChangeFolder(Folder::Recs)));
+        let pattern = card(&p, |k| *k == Kind::Choice(Choice::NamePattern));
+        assert_eq!(pattern.y, folder.bottom() + 1);
+        let (dd, _) = *p.hits.iter().find(|(_, h)| *h == Hit::Choice(Choice::NamePattern)).expect("drop-down");
+        assert_eq!(dd.right(), pattern.right() - dp(CHILD_RIGHT, 96));
+        assert_eq!(at(&p, dd), Some(Hit::Choice(Choice::NamePattern)));
+        let monthly = card(&p, |k| matches!(k, Kind::ChildToggle { key: Key::Monthly, .. }));
+        assert_eq!(at(&p, toggle_rect(monthly, 96)), Some(Hit::Toggle(Key::Monthly)));
+        let edits = card(&p, |k| matches!(k, Kind::ChildToggle { key: Key::SaveEdits, .. }));
+        assert_eq!(edits.y, monthly.bottom() + 1);
+        assert_eq!(at(&p, toggle_rect(edits, 96)), Some(Hit::Toggle(Key::SaveEdits)));
+
+        // A custom folder can be reset.
+        let mut s = Settings::default();
+        s.shots_dir = r"D:\Capturas".to_string();
+        settings::init(s);
+        let p = page(open(&[Exp::Shots]));
+        let folder = card(&p, |k| *k == Kind::Folder(Folder::Shots));
+        assert_eq!(at(&p, reset_button(folder, 96)), Some(Hit::ResetFolder(Folder::Shots)));
+        settings::init(Settings::default());
+    }
+
+    #[test]
+    fn choices_cover_every_option() {
+        let mut s = Settings::default();
+        for c in [Choice::NamePattern, Choice::ShotFormat] {
+            for i in 0..c.count() {
+                c.set(&mut s, i);
+                assert_eq!(c.current(&s), i);
+                assert!(!c.label(i).is_empty());
+            }
+        }
+        assert_eq!(s.name_pattern, NamePattern::WithApp);
+        assert_eq!(s.shot_format, ShotFormat::Jpg);
+        assert!(sample_name(NamePattern::Compact, ShotFormat::Jpg).ends_with(".jpg"));
     }
 
     #[test]

@@ -61,7 +61,7 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
     session::start(region, pal, on_done)
 }
 
-/// `Videos\Screen Recordings` (`Videos\Grabaciones de pantalla` in Spanish), created on
+/// The recordings folder (custom, or `Videos\Screen Recordings` by default), created on
 /// demand. See [`kirie_core::paths::recordings_dir`].
 pub fn recordings_dir() -> PathBuf {
     kirie_core::paths::recordings_dir()

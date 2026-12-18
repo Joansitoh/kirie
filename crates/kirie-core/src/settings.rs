@@ -33,6 +33,60 @@ impl SnipMode {
     }
 }
 
+/// How automatically saved screenshots and recordings are named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamePattern {
+    /// `"<prefix> 2026-12-18 103512"`.
+    Classic,
+    /// `"2026-12-18_10-35-12"`.
+    Compact,
+    /// `"<prefix> - <App> - 2026-12-18 103512"`, with the application the capture was taken from.
+    WithApp,
+}
+
+impl NamePattern {
+    pub const ALL: [NamePattern; 3] = [NamePattern::Classic, NamePattern::Compact, NamePattern::WithApp];
+
+    fn key(self) -> &'static str {
+        match self {
+            NamePattern::Classic => "default",
+            NamePattern::Compact => "compact",
+            NamePattern::WithApp => "app",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        NamePattern::ALL.into_iter().find(|p| p.key() == s)
+    }
+}
+
+/// File format of automatically saved screenshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotFormat {
+    Png,
+    Jpg,
+}
+
+impl ShotFormat {
+    pub const ALL: [ShotFormat; 2] = [ShotFormat::Png, ShotFormat::Jpg];
+
+    /// File extension, which also selects the encoder ([`crate::encode::save`]).
+    pub fn extension(self) -> &'static str {
+        match self {
+            ShotFormat::Png => "png",
+            ShotFormat::Jpg => "jpg",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "png" => Some(ShotFormat::Png),
+            "jpg" | "jpeg" => Some(ShotFormat::Jpg),
+            _ => None,
+        }
+    }
+}
+
 /// What "Copy" puts on the clipboard for a screen recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoCopy {
@@ -137,6 +191,18 @@ pub struct Settings {
     pub pen_size: u32,
     pub highlighter_color: Color,
     pub highlighter_size: u32,
+    /// Custom folder for screenshots; empty means `Pictures\Screenshots`.
+    pub shots_dir: String,
+    /// Custom folder for screen recordings; empty means `Videos\Screen Recordings`.
+    pub recs_dir: String,
+    /// How automatically saved screenshots and recordings are named.
+    pub name_pattern: NamePattern,
+    /// Format of automatically saved screenshots.
+    pub shot_format: ShotFormat,
+    /// Automatic saves go into a `YYYY-MM` subfolder.
+    pub monthly_folders: bool,
+    /// Annotating an automatically saved screenshot writes the result back to its file.
+    pub save_edits: bool,
 }
 
 impl Default for Settings {
@@ -169,6 +235,12 @@ impl Default for Settings {
             pen_size: 4,
             highlighter_color: Color::hex(0xFFE600),
             highlighter_size: 16,
+            shots_dir: String::new(),
+            recs_dir: String::new(),
+            name_pattern: NamePattern::Classic,
+            shot_format: ShotFormat::Png,
+            monthly_folders: false,
+            save_edits: false,
         }
     }
 }
@@ -260,6 +332,12 @@ impl Settings {
                 "highlighter_size" => {
                     s.highlighter_size = v.parse::<u32>().map(|w| w.clamp(2, 64)).unwrap_or(s.highlighter_size)
                 }
+                "shots_dir" => s.shots_dir = v.to_string(),
+                "recs_dir" => s.recs_dir = v.to_string(),
+                "name_pattern" => s.name_pattern = NamePattern::parse(v).unwrap_or(s.name_pattern),
+                "shot_format" => s.shot_format = ShotFormat::parse(v).unwrap_or(s.shot_format),
+                "monthly_folders" => s.monthly_folders = parse_bool(v).unwrap_or(s.monthly_folders),
+                "save_edits" => s.save_edits = parse_bool(v).unwrap_or(s.save_edits),
                 _ => {}
             }
         }
@@ -311,6 +389,12 @@ impl Settings {
         kv("pen_size", &self.pen_size.to_string());
         kv("highlighter_color", &self.highlighter_color.to_hex_string());
         kv("highlighter_size", &self.highlighter_size.to_string());
+        kv("shots_dir", &self.shots_dir);
+        kv("recs_dir", &self.recs_dir);
+        kv("name_pattern", self.name_pattern.key());
+        kv("shot_format", self.shot_format.extension());
+        kv("monthly_folders", b(self.monthly_folders));
+        kv("save_edits", b(self.save_edits));
         o
     }
 
@@ -378,7 +462,27 @@ mod tests {
         s.hotkey_text = false;
         s.snip_keys = Hotkey::new(crate::hotkey::CTRL | SHIFT, b'X' as u16);
         s.text_keys = Hotkey::parse("Win+Alt+F2").unwrap_or_default();
+        s.shots_dir = r"D:\Capturas\Ejemplo".to_string();
+        // An `=` inside the value must survive the `key=value` split.
+        s.recs_dir = r"E:\Vídeos = demo".to_string();
+        s.name_pattern = NamePattern::WithApp;
+        s.shot_format = ShotFormat::Jpg;
+        s.monthly_folders = true;
+        s.save_edits = true;
         assert_eq!(Settings::parse(&s.serialize()), s);
+    }
+
+    #[test]
+    fn auto_save_defaults() {
+        let s = Settings::parse("");
+        assert!(s.shots_dir.is_empty() && s.recs_dir.is_empty());
+        assert_eq!(s.name_pattern, NamePattern::Classic);
+        assert_eq!(s.shot_format, ShotFormat::Png);
+        assert!(!s.monthly_folders);
+        assert!(!s.save_edits);
+        let s = Settings::parse("name_pattern=banana\nshot_format=bmp");
+        assert_eq!(s.name_pattern, NamePattern::Classic);
+        assert_eq!(s.shot_format, ShotFormat::Png);
     }
 
     #[test]
