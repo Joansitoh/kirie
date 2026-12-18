@@ -173,7 +173,6 @@ That is roughly **8× less memory** with the editor open and **~490× less disk*
 | A global shortcut straight to text capture | ✅ | — |
 | File-name patterns, JPEG auto-save, monthly folders | ✅ | — |
 | Save later edits back into the auto-saved file | ✅ | — |
-| Choose whether the mouse pointer is in snips and in recordings | ✅ | recordings only |
 | Record system audio and microphone | — | ✅ |
 | Trim a video | — | ✅ |
 | Emoji stamps, color picker | — | ✅ |
