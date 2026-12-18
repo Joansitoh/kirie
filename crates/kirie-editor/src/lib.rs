@@ -132,6 +132,43 @@ pub fn open_settings() {
     kirie_core::win::force_foreground(h);
 }
 
+pub use ocr::TextCapture;
+
+/// Text capture: recognizes the text of `image` in the background and posts `msg` to `notify`
+/// when done; collect it with [`take_text`].
+pub fn extract_text(notify: HWND, msg: u32, image: Image) {
+    ocr::spawn_text(notify, msg, image);
+}
+
+/// The result of the last [`extract_text`], once.
+pub fn take_text() -> Option<TextCapture> {
+    ocr::take_text()
+}
+
+/// Puts text on the clipboard.
+pub fn copy_text(owner: HWND, text: &str) -> bool {
+    ocr::copy_text(owner, text)
+}
+
+/// Opens `image` in an editor (a new one, or the last one unless `new_window`) with text
+/// actions turned on.
+pub fn open_for_text(image: Image, new_window: bool) {
+    let h = match last_window() {
+        Some(h) if !new_window => {
+            show_image(h, image, None);
+            unsafe { ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW }) };
+            kirie_core::win::force_foreground(h);
+            h
+        }
+        _ => open(Some(image), None),
+    };
+    if !h.is_null() {
+        unsafe {
+            PostMessageW(h, window::WM_APP_TEXT_MODE, 0, 0);
+        }
+    }
+}
+
 /// Re-applies theme and language to every open editor.
 pub fn refresh_all() {
     for h in EDITORS.with(|e| e.borrow().clone()) {

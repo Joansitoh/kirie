@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::hotkey::{Hotkey, SHIFT, WIN};
 use crate::i18n::LangSetting;
 use crate::raster::Color;
 use crate::theme::ThemeMode;
@@ -32,15 +33,28 @@ impl SnipMode {
     }
 }
 
+pub const DEFAULT_SNIP_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'S' as u16);
+pub const DEFAULT_RECORD_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'R' as u16);
+pub const DEFAULT_TEXT_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'T' as u16);
+
 /// Valid delays (seconds), in the order shown in menus.
 pub const DELAYS: [u32; 4] = [0, 3, 5, 10];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// The snip shortcut ([`Settings::snip_keys`]) is on.
     pub hotkey_win_shift_s: bool,
     pub hotkey_print_screen: bool,
-    /// `Win+Shift+R` starts a screen recording.
+    /// The recording shortcut ([`Settings::record_keys`]) is on.
     pub hotkey_record: bool,
+    /// The text capture shortcut ([`Settings::text_keys`]) is on.
+    pub hotkey_text: bool,
+    /// Starts a snip (default `Win+Shift+S`).
+    pub snip_keys: Hotkey,
+    /// Starts a screen recording (default `Win+Shift+R`).
+    pub record_keys: Hotkey,
+    /// Snips an area and copies its text instead of the image (default `Win+Shift+T`).
+    pub text_keys: Hotkey,
     /// Recordings go straight to `Videos\Screen Recordings`; otherwise Kirie asks where.
     pub record_auto_save: bool,
     pub auto_copy: bool,
@@ -68,6 +82,10 @@ impl Default for Settings {
             hotkey_win_shift_s: true,
             hotkey_print_screen: false,
             hotkey_record: true,
+            hotkey_text: true,
+            snip_keys: DEFAULT_SNIP_KEYS,
+            record_keys: DEFAULT_RECORD_KEYS,
+            text_keys: DEFAULT_TEXT_KEYS,
             record_auto_save: true,
             auto_copy: true,
             auto_save: true,
@@ -137,6 +155,10 @@ impl Settings {
                 "hotkey_win_shift_s" => s.hotkey_win_shift_s = parse_bool(v).unwrap_or(s.hotkey_win_shift_s),
                 "hotkey_print_screen" => s.hotkey_print_screen = parse_bool(v).unwrap_or(s.hotkey_print_screen),
                 "hotkey_record" => s.hotkey_record = parse_bool(v).unwrap_or(s.hotkey_record),
+                "hotkey_text" => s.hotkey_text = parse_bool(v).unwrap_or(s.hotkey_text),
+                "snip_keys" => s.snip_keys = Hotkey::parse(v).unwrap_or(s.snip_keys),
+                "record_keys" => s.record_keys = Hotkey::parse(v).unwrap_or(s.record_keys),
+                "text_keys" => s.text_keys = Hotkey::parse(v).unwrap_or(s.text_keys),
                 "record_auto_save" => s.record_auto_save = parse_bool(v).unwrap_or(s.record_auto_save),
                 "auto_copy" => s.auto_copy = parse_bool(v).unwrap_or(s.auto_copy),
                 "auto_save" => s.auto_save = parse_bool(v).unwrap_or(s.auto_save),
@@ -198,6 +220,10 @@ impl Settings {
         kv("hotkey_win_shift_s", b(self.hotkey_win_shift_s));
         kv("hotkey_print_screen", b(self.hotkey_print_screen));
         kv("hotkey_record", b(self.hotkey_record));
+        kv("hotkey_text", b(self.hotkey_text));
+        kv("snip_keys", &self.snip_keys.to_config());
+        kv("record_keys", &self.record_keys.to_config());
+        kv("text_keys", &self.text_keys.to_config());
         kv("record_auto_save", b(self.record_auto_save));
         kv("auto_copy", b(self.auto_copy));
         kv("auto_save", b(self.auto_save));
@@ -278,6 +304,9 @@ mod tests {
         s.outline_color = Color::hex(0x123456);
         s.hotkey_record = false;
         s.record_auto_save = false;
+        s.hotkey_text = false;
+        s.snip_keys = Hotkey::new(crate::hotkey::CTRL | SHIFT, b'X' as u16);
+        s.text_keys = Hotkey::parse("Win+Alt+F2").unwrap_or_default();
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
 

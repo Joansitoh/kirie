@@ -37,10 +37,13 @@ thread_local! {
 }
 
 pub type OnOpen = fn(Image, Option<PathBuf>);
+pub type OnOpenText = fn(Image);
 
 enum Kind {
     Snip { image: Option<Image>, path: Option<PathBuf>, copied: bool, on_open: OnOpen },
     Video { path: PathBuf },
+    /// Text capture: the recognized text (`None` when nothing was found) and its snip.
+    Text { text: Option<String>, image: Option<Image>, on_open: OnOpenText },
 }
 
 struct Toast {
@@ -84,7 +87,7 @@ const CARD_W: f32 = 364.0;
 const PAD: f32 = 13.0;
 const PREVIEW_H: f32 = 200.0;
 
-fn layout(dpi: u32, text: &mut TextRenderer, body: &str) -> Layout {
+fn layout(dpi: u32, text: &mut TextRenderer, body: &str, preview_h: f32) -> Layout {
     let w = dp(CARD_W, dpi);
     let pad = dp(PAD, dpi);
     let bs = dp(32.0, dpi);
@@ -94,7 +97,7 @@ fn layout(dpi: u32, text: &mut TextRenderer, body: &str) -> Layout {
     let title = Rect::new(pad, dp(46.0, dpi), inner, dp(22.0, dpi));
     let (_, bh) = text.measure_wrapped(body, dp(14.0, dpi), NORMAL, inner);
     let body = Rect::new(pad, title.bottom(), inner, bh.max(dp(20.0, dpi)));
-    let preview = Rect::new(pad, body.bottom() + dp(8.0, dpi), inner, dp(PREVIEW_H, dpi));
+    let preview = Rect::new(pad, body.bottom() + dp(8.0, dpi), inner, dp(preview_h, dpi));
     let action = Rect::new(pad, preview.bottom() + dp(10.0, dpi), inner, bs);
     Layout { w, h: action.bottom() + pad, more, close, title, body, preview, action }
 }
@@ -113,7 +116,24 @@ fn texts(kind: &Kind) -> (&'static str, &'static str, &'static str) {
             (if *copied { t().toast_copied } else { t().toast_saved }, t().toast_body, strings().0)
         }
         Kind::Video { .. } => (rs.toast_title, rs.toast_body, rs.toast_reveal),
+        Kind::Text { text, .. } => {
+            let st = crate::strings::s();
+            match text {
+                Some(_) => (st.text_copied, st.text_copied_body, st.open_in_editor),
+                None => (st.text_none, st.text_none_body, st.open_in_editor),
+            }
+        }
     }
+}
+
+/// The well shows the copied text instead of the image.
+const TEXT_PREVIEW_H: f32 = 112.0;
+/// Characters of the copied text shown in the card.
+const TEXT_PREVIEW_CHARS: usize = 400;
+
+/// Shows (or replaces) the notification for a text capture.
+pub fn show_text(image: Image, text: Option<String>, on_open: OnOpenText) {
+    open(Kind::Text { text, image: Some(image.clone()), on_open }, Some(image));
 }
 
 /// Shows (or replaces) the notification for a snip.
@@ -132,7 +152,11 @@ fn open(kind: Kind, frame: Option<Image>) {
     let Some(mon) = mons.first().copied() else { return };
     let dpi = mon.dpi;
     let mut text = TextRenderer::new();
-    let l = layout(dpi, &mut text, texts(&kind).1);
+    let preview_h = match &kind {
+        Kind::Text { text: Some(_), .. } => TEXT_PREVIEW_H,
+        _ => PREVIEW_H,
+    };
+    let l = layout(dpi, &mut text, texts(&kind).1, preview_h);
     let (tw, th) = (l.preview.w as u32, l.preview.h as u32);
     let thumb = match (&kind, &frame) {
         (Kind::Snip { image: Some(img), .. }, _) => img.thumbnail(tw, th),
@@ -293,7 +317,15 @@ impl Toast {
                     self.thumb.width as i32,
                     self.thumb.height as i32,
                 );
-                c.blit(&self.thumb.pixels, th.w, th.h, th.x, th.y);
+                if let Kind::Text { text: Some(copied), .. } = &self.kind {
+                    let excerpt: String = copied.chars().take(TEXT_PREVIEW_CHARS).collect();
+                    let inner = Rect::new(p.x + dp(12.0, d), p.y + dp(10.0, d), p.w - dp(24.0, d), p.h - dp(20.0, d));
+                    c.set_clip(inner);
+                    self.text.draw_wrapped(&mut c, excerpt.trim(), inner, dp(13.0, d), NORMAL, pal.text);
+                    c.reset_clip();
+                } else {
+                    c.blit(&self.thumb.pixels, th.w, th.h, th.x, th.y);
+                }
                 if matches!(self.kind, Kind::Video { .. }) {
                     play_badge(&mut c, th, d);
                 }
@@ -313,6 +345,15 @@ impl Toast {
                     let cb = *on_open;
                     hide();
                     cb(img, path);
+                    return;
+                }
+            }
+            Kind::Text { image, on_open, .. } => {
+                if let Some(img) = image.take() {
+                    let cb = *on_open;
+                    hide();
+                    // The editor may pump messages while it opens.
+                    defer(move || cb(img));
                     return;
                 }
             }

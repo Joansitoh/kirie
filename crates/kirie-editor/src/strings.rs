@@ -38,6 +38,21 @@ pub struct EdStrings {
     pub empty_snip_tail: &'static str,
     pub empty_record_keys: &'static str,
     pub empty_record_tail: &'static str,
+    pub keys_snip: &'static str,
+    pub keys_snip_desc: &'static str,
+    pub keys_record: &'static str,
+    pub keys_record_desc: &'static str,
+    pub keys_text: &'static str,
+    pub keys_text_desc: &'static str,
+    /// Shown in place of the keys while recording a new shortcut.
+    pub keys_prompt: &'static str,
+    pub keys_hint: &'static str,
+    pub keys_invalid: &'static str,
+    /// "{0}" is the action that already uses the combination.
+    pub keys_taken: &'static str,
+    pub action_snip: &'static str,
+    pub action_record: &'static str,
+    pub action_text: &'static str,
 }
 
 static ES: EdStrings = EdStrings {
@@ -75,6 +90,19 @@ static ES: EdStrings = EdStrings {
     empty_snip_tail: "para iniciar un recorte",
     empty_record_keys: "+ Mayús + R",
     empty_record_tail: "para iniciar una grabación",
+    keys_snip: "Atajo para recortar",
+    keys_snip_desc: "Haga clic en las teclas para elegir otra combinación",
+    keys_record: "Atajo para grabar la pantalla",
+    keys_record_desc: "Haga clic en las teclas para elegir otra combinación",
+    keys_text: "Atajo de captura de texto",
+    keys_text_desc: "Seleccione una zona y su texto se copia en el portapapeles en lugar de la imagen",
+    keys_prompt: "Pulse las teclas…",
+    keys_hint: "Esc para cancelar · Retroceso para restablecer",
+    keys_invalid: "Use Win, Ctrl o Alt junto con otra tecla",
+    keys_taken: "Ya se usa para «{0}»",
+    action_snip: "Recortar",
+    action_record: "Grabar la pantalla",
+    action_text: "Captura de texto",
 };
 
 static EN: EdStrings = EdStrings {
@@ -113,6 +141,19 @@ static EN: EdStrings = EdStrings {
     empty_snip_tail: "to start a snip",
     empty_record_keys: "+ Shift + R",
     empty_record_tail: "to start a recording",
+    keys_snip: "Snip shortcut",
+    keys_snip_desc: "Click the keys to choose another combination",
+    keys_record: "Screen recording shortcut",
+    keys_record_desc: "Click the keys to choose another combination",
+    keys_text: "Text capture shortcut",
+    keys_text_desc: "Select an area and its text is copied to the clipboard instead of the image",
+    keys_prompt: "Press the keys…",
+    keys_hint: "Esc to cancel · Backspace to reset",
+    keys_invalid: "Use Win, Ctrl or Alt together with another key",
+    keys_taken: "Already used for \u{201C}{0}\u{201D}",
+    action_snip: "Snip",
+    action_record: "Record the screen",
+    action_text: "Text capture",
 };
 
 /// Current string table.

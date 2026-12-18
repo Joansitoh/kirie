@@ -8,6 +8,7 @@
 
 use std::ptr::null;
 
+use kirie_core::hotkey::{self as hk, Hotkey};
 use kirie_core::i18n::{lang, t, Lang, LangSetting};
 use kirie_core::settings::{self, Settings};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
@@ -15,6 +16,8 @@ use kirie_core::theme::{Palette, ThemeMode};
 use kirie_core::ui::{back_arrow, button_bg, chevron, hyperlink, radio, slider, slider_value, standard_button, toggle};
 use kirie_core::win::{dp, dpf, wide};
 use kirie_core::{paths, Canvas, Color, Rect, VERSION};
+
+use crate::strings;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_UP,
@@ -110,6 +113,7 @@ enum Key {
     HkWin,
     HkPrt,
     HkRec,
+    HkText,
     Startup,
 }
 
@@ -126,6 +130,7 @@ impl Key {
             Key::HkWin => &mut s.hotkey_win_shift_s,
             Key::HkPrt => &mut s.hotkey_print_screen,
             Key::HkRec => &mut s.hotkey_record,
+            Key::HkText => &mut s.hotkey_text,
             Key::Startup => &mut s.start_with_windows,
         }
     }
@@ -137,6 +142,86 @@ impl Key {
 }
 
 /// Expandable cards.
+/// An action with a customizable shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Snip,
+    Record,
+    Text,
+}
+
+impl Action {
+    const ALL: [Action; 3] = [Action::Snip, Action::Record, Action::Text];
+
+    fn keys(self, s: &Settings) -> Hotkey {
+        match self {
+            Action::Snip => s.snip_keys,
+            Action::Record => s.record_keys,
+            Action::Text => s.text_keys,
+        }
+    }
+
+    fn set_keys(self, s: &mut Settings, k: Hotkey) {
+        match self {
+            Action::Snip => s.snip_keys = k,
+            Action::Record => s.record_keys = k,
+            Action::Text => s.text_keys = k,
+        }
+    }
+
+    fn default_keys(self) -> Hotkey {
+        match self {
+            Action::Snip => settings::DEFAULT_SNIP_KEYS,
+            Action::Record => settings::DEFAULT_RECORD_KEYS,
+            Action::Text => settings::DEFAULT_TEXT_KEYS,
+        }
+    }
+
+    fn enabled(self, s: &Settings) -> bool {
+        match self {
+            Action::Snip => s.hotkey_win_shift_s,
+            Action::Record => s.hotkey_record,
+            Action::Text => s.hotkey_text,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        let es = strings::s();
+        match self {
+            Action::Snip => es.action_snip,
+            Action::Record => es.action_record,
+            Action::Text => es.action_text,
+        }
+    }
+}
+
+// Key caps of a shortcut (96-dpi units).
+const CAP_H: f32 = 28.0;
+const CAP_PAD: f32 = 8.0;
+const CAP_GAP: f32 = 4.0;
+const CAP_MIN_W: f32 = 28.0;
+const CAP_TEXT: f32 = 12.0;
+/// Space between the key caps and the toggle switch.
+const KEYS_TO_TOGGLE: f32 = 24.0;
+
+/// Widths of the caps of `k` (one per key).
+fn cap_widths(k: Hotkey, dpi: u32, measure: &mut dyn FnMut(&str, i32, i32) -> i32) -> Vec<(String, i32)> {
+    k.caps()
+        .into_iter()
+        .map(|c| {
+            let w = (measure(&c, dp(CAP_TEXT, dpi), SEMIBOLD) + 2 * dp(CAP_PAD, dpi)).max(dp(CAP_MIN_W, dpi));
+            (c, w)
+        })
+        .collect()
+}
+
+/// Where the shortcut keys of a card sit: right-aligned before its toggle.
+fn keys_rect(card: Rect, width: i32, dpi: u32) -> Rect {
+    let h = dp(CAP_H + 4.0, dpi);
+    let right = toggle_rect(card, dpi).x - dp(KEYS_TO_TOGGLE, dpi);
+    Rect::new(right - width, card.y + (card.h - h) / 2, width, h)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exp {
     Shots,
@@ -188,6 +273,8 @@ enum Hit {
     Theme(ThemeMode),
     Lang(LangSetting),
     Link(Link),
+    /// The key caps of a shortcut: click to record a new one.
+    Keys(Action),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,6 +287,8 @@ enum Kind {
         desc: &'static str,
         key: Option<Key>,
         exp: Option<Exp>,
+        /// Customizable shortcut shown as key caps before the toggle.
+        keys: Option<Action>,
     },
     /// Expander child: where files are saved, with an "Open folder" button.
     Folder(Folder),
@@ -386,7 +475,7 @@ impl Builder<'_> {
     fn card(&mut self, title: &'static str, desc: &'static str, key: Option<Key>, exp: Option<Exp>) {
         let h = self.d(if exp.is_some() { EXPANDER_H } else { CARD_H });
         let r = Rect::new(self.x, self.y, self.w, h);
-        self.push(r, Kind::Card { title, desc, key, exp });
+        self.push(r, Kind::Card { title, desc, key, exp, keys: None });
         if let Some(e) = exp {
             self.hits.push((r, Hit::Expander(e)));
         }
@@ -400,6 +489,16 @@ impl Builder<'_> {
     /// A toggle card followed by the usual gap.
     fn toggle_card(&mut self, title: &'static str, desc: &'static str, key: Key) {
         self.card(title, desc, Some(key), None);
+        self.gap(CARD_GAP);
+    }
+
+    /// A shortcut card: toggle plus clickable key caps `keys_w` pixels wide.
+    fn keys_card(&mut self, title: &'static str, desc: &'static str, key: Key, action: Action, keys_w: i32) {
+        let r = Rect::new(self.x, self.y, self.w, self.d(CARD_H));
+        self.push(r, Kind::Card { title, desc, key: Some(key), exp: None, keys: Some(action) });
+        self.hits.push((toggle_hit(r, self.dpi), Hit::Toggle(key)));
+        self.hits.push((keys_rect(r, keys_w, self.dpi), Hit::Keys(action)));
+        self.y += r.h;
         self.gap(CARD_GAP);
     }
 
@@ -464,6 +563,18 @@ pub struct SettingsPage {
     paths_lang: Option<Lang>,
     shots_path: String,
     recs_path: String,
+    /// Shortcut being recorded (keys arrive through [`SettingsPage::key_captured`]).
+    capturing: Option<Action>,
+    /// Why the last combination pressed while recording was refused.
+    capture_error: Option<String>,
+}
+
+impl Drop for SettingsPage {
+    fn drop(&mut self) {
+        if self.capturing.is_some() {
+            hk::end_capture();
+        }
+    }
 }
 
 impl SettingsPage {
@@ -488,7 +599,56 @@ impl SettingsPage {
             paths_lang: None,
             shots_path: String::new(),
             recs_path: String::new(),
+            capturing: None,
+            capture_error: None,
         }
+    }
+
+    /// Width of the key caps (or of the recording prompt) of an action's card.
+    fn keys_width(&self, a: Action, st: &Settings, dpi: u32, measure: &mut dyn FnMut(&str, i32, i32) -> i32) -> i32 {
+        if self.capturing == Some(a) {
+            return measure(strings::s().keys_prompt, dp(14.0, dpi), NORMAL) + 2 * dp(12.0, dpi);
+        }
+        let caps = cap_widths(a.keys(st), dpi, measure);
+        let n = caps.len() as i32;
+        caps.iter().map(|(_, w)| w).sum::<i32>() + (n - 1).max(0) * dp(CAP_GAP, dpi)
+    }
+
+    fn stop_capture(&mut self) {
+        if self.capturing.take().is_some() {
+            hk::end_capture();
+        }
+        self.capture_error = None;
+    }
+
+    /// A key chord arrived while recording a shortcut (`mods` are `kirie_core::hotkey` bits).
+    pub fn key_captured(&mut self, vk: u32, mods: u8) -> PageEvent {
+        const VK_ESC: u32 = 0x1B;
+        const VK_BACKSPACE: u32 = 0x08;
+        const VK_DEL: u32 = 0x2E;
+        let Some(a) = self.capturing else { return PageEvent::None };
+        let mods = mods & (hk::WIN | hk::CTRL | hk::ALT | hk::SHIFT);
+        if mods == 0 && vk == VK_ESC {
+            self.stop_capture();
+            return PageEvent::Redraw;
+        }
+        let k = if mods == 0 && (vk == VK_BACKSPACE || vk == VK_DEL) {
+            a.default_keys()
+        } else {
+            Hotkey::new(mods, vk as u16)
+        };
+        if !k.is_valid() {
+            self.capture_error = Some(strings::s().keys_invalid.to_string());
+            return PageEvent::Redraw;
+        }
+        let cur = settings::current();
+        if let Some(other) = Action::ALL.into_iter().find(|o| *o != a && o.keys(&cur) == k) {
+            self.capture_error = Some(strings::s().keys_taken.replace("{0}", other.label()));
+            return PageEvent::Redraw;
+        }
+        settings::update(|s| a.set_keys(s, k));
+        self.stop_capture();
+        PageEvent::Redraw
     }
 
     fn is_expanded(&self, e: Exp) -> bool {
@@ -509,6 +669,8 @@ impl SettingsPage {
         let avail = width - 2 * margin;
         let cw = avail.clamp(d(MIN_CONTENT_W), d(MAX_CONTENT_W));
         let cx = if avail > cw { (width - cw) / 2 } else { margin };
+        let st = settings::current();
+        let keys_w = Action::ALL.map(|a| self.keys_width(a, &st, dpi, measure));
         let mut b = Builder { items: &mut self.items, hits: &mut self.hits, dpi, x: cx, w: cw, y: 0 };
 
         let title = Rect::new(cx, d(TITLE_Y), cw, d(TITLE_H));
@@ -542,9 +704,11 @@ impl SettingsPage {
         b.gap(SECTION_GAP - CARD_GAP);
 
         b.section(s.sec_shortcuts);
-        b.toggle_card(s.hk_win, s.hk_win_desc, Key::HkWin);
+        let es = strings::s();
+        b.keys_card(es.keys_snip, es.keys_snip_desc, Key::HkWin, Action::Snip, keys_w[0]);
+        b.keys_card(es.keys_record, es.keys_record_desc, Key::HkRec, Action::Record, keys_w[1]);
+        b.keys_card(es.keys_text, es.keys_text_desc, Key::HkText, Action::Text, keys_w[2]);
         b.toggle_card(s.hk_prt, s.hk_prt_desc, Key::HkPrt);
-        b.toggle_card(s.hk_record, s.hk_record_desc, Key::HkRec);
         b.toggle_card(s.startup, s.startup_desc, Key::Startup);
         b.gap(SECTION_GAP - CARD_GAP);
 
@@ -639,7 +803,15 @@ impl SettingsPage {
     }
 
     fn click(&mut self, owner: HWND, h: Hit) -> PageEvent {
+        // Clicking anything while recording a shortcut cancels it.
+        let was = self.capturing;
+        self.stop_capture();
         match h {
+            Hit::Keys(a) => {
+                if was != Some(a) && hk::begin_capture(owner) {
+                    self.capturing = Some(a);
+                }
+            }
             Hit::Back => return PageEvent::Back,
             Hit::Toggle(k) => settings::update(|s| {
                 let v = k.slot(s);
@@ -663,6 +835,47 @@ impl SettingsPage {
             Hit::Link(l) => shell_open(owner, l.url()),
         }
         PageEvent::Redraw
+    }
+
+    /// Key caps of a shortcut, or the recording prompt.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_keys(
+        &self,
+        c: &mut Canvas,
+        text: &mut TextRenderer,
+        r: Rect,
+        a: Action,
+        st: &Settings,
+        pal: &Palette,
+        dpi: u32,
+    ) {
+        let d = |v: f32| dp(v, dpi);
+        let rad = dpf(4.0, dpi);
+        let hover = self.hover == Some(Hit::Keys(a));
+        if self.capturing == Some(a) {
+            let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+            c.fill_round_rect(x, y, w, h, rad, pal.control);
+            c.stroke_round_rect(x, y, w, h, rad, dpf(1.5, dpi), pal.accent);
+            text.draw(c, strings::s().keys_prompt, r, d(14.0), NORMAL, pal.text, Align::Center);
+            return;
+        }
+        let on = a.enabled(st);
+        let fg = if on { pal.text } else { pal.text_secondary };
+        let caps = cap_widths(a.keys(st), dpi, &mut |s: &str, size: i32, weight: i32| text.measure(s, size, weight).0);
+        let ch = d(CAP_H);
+        let cy = r.y + (r.h - ch) / 2;
+        let mut x = r.x;
+        for (label, w) in caps {
+            let cr = Rect::new(x, cy, w, ch);
+            let (fx, fy, fw, fh) = (cr.x as f32, cr.y as f32, cr.w as f32, cr.h as f32);
+            let fill = if hover { pal.control.mix(pal.hover, 0.5) } else { pal.control };
+            c.fill_round_rect(fx, fy, fw, fh, rad, fill);
+            c.stroke_round_rect(fx, fy, fw, fh, rad, 1.0, pal.control_border);
+            // Key caps sit on a darker bottom edge, like a keyboard key.
+            c.fill_rect(Rect::new(cr.x + d(2.0), cr.bottom() - 1, cr.w - d(4.0), 1), pal.control_border);
+            text.draw(c, &label, cr, d(CAP_TEXT), SEMIBOLD, fg, Align::Center);
+            x += w + d(CAP_GAP);
+        }
     }
 
     // --- Public interface ------------------------------------------------------------------
@@ -705,12 +918,28 @@ impl SettingsPage {
                 Kind::Section(label) => {
                     text.draw(c, label, r, fs, SEMIBOLD, pal.text, Align::Left);
                 }
-                Kind::Card { title, desc, key, exp } => {
+                Kind::Card { title, desc, key, exp, keys } => {
                     let open = exp.is_some_and(|e| self.is_expanded(e));
                     let hover = self.hover_card == Some(i);
                     draw_card(c, r, (true, !open), card_fill(pal, hover), border, dpi);
                     let tx = r.x + d(TEXT_X);
                     let mut right = r.right() - d(TEXT_X);
+                    let mut desc_text = desc;
+                    let mut desc_color = pal.text_secondary;
+                    if let Some(a) = keys {
+                        let kr = self.hits.iter().find(|(_, h)| *h == Hit::Keys(a)).map(|(rr, _)| rr.offset(ox, oy));
+                        if let Some(kr) = kr {
+                            self.paint_keys(c, text, kr, a, &st, pal, dpi);
+                            right = kr.x - d(16.0);
+                        }
+                        if self.capturing == Some(a) {
+                            match &self.capture_error {
+                                Some(_) => desc_color = pal.danger,
+                                None => desc_text = strings::s().keys_hint,
+                            }
+                        }
+                    }
+                    let err = if keys.is_some() && keys == self.capturing { self.capture_error.clone() } else { None };
                     if let Some(k) = key {
                         let tr = toggle_rect(r, dpi);
                         let on = k.get(&st);
@@ -743,7 +972,8 @@ impl SettingsPage {
                         let tr = Rect::new(tx, r.y + d(12.0), tw, d(20.0));
                         text.draw(c, title, tr, fs, NORMAL, pal.text, Align::Left);
                         let dr = Rect::new(tx, r.y + d(32.0), tw, d(16.0));
-                        text.draw(c, desc, dr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
+                        let shown = err.as_deref().unwrap_or(desc_text);
+                        text.draw(c, shown, dr, d(12.0), NORMAL, desc_color, Align::Left);
                     }
                 }
                 Kind::Folder(f) => {

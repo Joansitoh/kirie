@@ -68,6 +68,48 @@ pub fn spawn(hwnd: HWND, job: u64, img: Image) {
     }
 }
 
+/// Result of the text capture shortcut: the whole text of an image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextCapture {
+    /// Recognized text, lines joined with line breaks (empty: no text found).
+    Text(String),
+    NoLanguage,
+    Failed,
+}
+
+static TEXT_RESULT: Mutex<Option<TextCapture>> = Mutex::new(None);
+
+/// Recognizes all the text of `img` on a worker thread, then posts `msg` to `notify`; the
+/// result is collected with [`take_text`].
+pub fn spawn_text(notify: HWND, msg: u32, img: Image) {
+    let h = notify as usize;
+    let finish = move |out: TextCapture| {
+        if let Ok(mut r) = TEXT_RESULT.lock() {
+            *r = Some(out);
+        }
+        unsafe {
+            PostMessageW(h as HWND, msg, 0, 0);
+        }
+    };
+    let started = std::thread::Builder::new().name("kirie-ocr-text".into()).spawn(move || {
+        let out = match recognize(&img) {
+            Outcome::Text(t) if t.words.is_empty() => TextCapture::Text(String::new()),
+            Outcome::Text(t) => TextCapture::Text(t.text_of(0..=t.words.len() - 1, |_| false)),
+            Outcome::NoLanguage => TextCapture::NoLanguage,
+            Outcome::Failed => TextCapture::Failed,
+        };
+        finish(out);
+    });
+    if started.is_err() {
+        finish(TextCapture::Failed);
+    }
+}
+
+/// The result of the last [`spawn_text`], once.
+pub fn take_text() -> Option<TextCapture> {
+    TEXT_RESULT.lock().ok().and_then(|mut r| r.take())
+}
+
 /// Takes every finished job of `hwnd` (also used to drop them when the window closes).
 pub fn take(hwnd: HWND) -> Vec<(u64, Outcome)> {
     let h = hwnd as usize;

@@ -8,6 +8,7 @@
 
 pub mod clipboard;
 pub mod encode;
+pub mod hotkey;
 pub mod i18n;
 pub mod icons;
 pub mod image;

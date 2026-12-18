@@ -54,6 +54,8 @@ pub const WM_APP_LOAD: u32 = WM_APP + 20;
 pub const WM_APP_REFRESH: u32 = WM_APP + 21;
 /// Switches the window to the settings page.
 pub const WM_APP_SETTINGS: u32 = WM_APP + 23;
+/// Turns text actions on (after the image queued with it has loaded).
+pub const WM_APP_TEXT_MODE: u32 = WM_APP + 24;
 const TIMER_TIP: usize = 1;
 const TIMER_FLASH: usize = 2;
 /// `DWMWA_CAPTION_COLOR`: the standard caption takes the toolbar colour, as in the Snipping Tool.
@@ -2362,6 +2364,7 @@ impl Editor {
                 page.mouse_up(hwnd, x_lparam(lp), y_lparam(lp))
             }
             WM_MOUSEWHEEL => page.wheel(wheel_delta(wp)),
+            kirie_core::hotkey::WM_KEY_CAPTURED => page.key_captured(wp as u32, lp as u8),
             WM_KEYDOWN | WM_SYSKEYDOWN => match page.key(wp as u32) {
                 // Unhandled keys (Alt+F4, ...) go on to the default processing.
                 PageEvent::None => return None,
@@ -2402,6 +2405,13 @@ impl WindowProc for Editor {
         match msg {
             WM_APP_SETTINGS => {
                 self.show_settings(hwnd);
+                Some(0)
+            }
+            WM_APP_TEXT_MODE => {
+                if self.doc.is_some() {
+                    self.page = None;
+                    self.set_text_mode(hwnd, true);
+                }
                 Some(0)
             }
             WM_ERASEBKGND => Some(1),
