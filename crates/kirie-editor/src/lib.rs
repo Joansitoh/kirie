@@ -6,6 +6,8 @@ mod flyout;
 mod glyphs;
 mod guides;
 mod ocr;
+mod pin;
+mod qr;
 mod redact;
 mod settings_page;
 mod share;
@@ -176,4 +178,30 @@ pub fn refresh_all() {
             PostMessageW(h, window::WM_APP_REFRESH, 0, 0);
         }
     }
+}
+
+/// Pins `image` on screen in an always-on-top window, with its top-left corner at `origin`
+/// (screen pixels) or centred on the cursor.
+pub fn pin(image: Image, origin: Option<(i32, i32)>) -> HWND {
+    pin::show(image, origin)
+}
+
+/// Closes every pinned image.
+pub fn close_all_pins() {
+    pin::close_all();
+}
+
+/// "Pin to screen" in the current language, for menus outside the editor.
+pub fn pin_label() -> &'static str {
+    pin::label()
+}
+
+/// `true` for an http(s) address (what a QR code may hold).
+pub fn is_web_url(s: &str) -> bool {
+    qr::is_web_url(s)
+}
+
+/// Opens an http(s) address in the default browser; anything else is ignored.
+pub fn open_url(url: &str) -> bool {
+    qr::open_url(url)
 }

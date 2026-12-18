@@ -122,6 +122,8 @@ thread_local! {
     static RECORD_EDITOR: Cell<Option<isize>> = const { Cell::new(None) };
     /// Image of the text capture being recognized.
     static TEXT_IMAGE: std::cell::RefCell<Option<Image>> = const { std::cell::RefCell::new(None) };
+    /// Screen rectangle of the last snip, so pinning it from the toast puts it back in place.
+    static LAST_SNIP_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
 }
 
 pub fn host() -> HWND {
@@ -505,6 +507,12 @@ fn text_done(result: kirie_editor::TextCapture) {
             }
         }
         kirie_editor::TextCapture::Text(_) => toast::show_text(image, None, open_text_in_editor),
+        kirie_editor::TextCapture::Qr(codes) => {
+            let content = codes.join("\n");
+            if kirie_editor::copy_text(host(), &content) && settings::current().show_toast {
+                toast::show_qr(image, content, open_text_in_editor);
+            }
+        }
         kirie_editor::TextCapture::NoLanguage => kirie_core::win::error_box(null_mut(), "Kirie", st.text_no_language),
         kirie_editor::TextCapture::Failed => kirie_core::win::error_box(null_mut(), "Kirie", st.text_failed),
     }
@@ -601,10 +609,11 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
             TEXT_IMAGE.with(|t| *t.borrow_mut() = Some(image.clone()));
             kirie_editor::extract_text(host(), WM_TEXT_DONE, image);
         }
-        Outcome::Captured { image, mode, .. } => {
+        Outcome::Captured { image, mode, rect } => {
             if mode != SnipMode::Full {
                 settings::update(|s| s.mode = mode);
             }
+            LAST_SNIP_RECT.with(|r| r.set(Some(rect)));
             deliver(image, editor);
         }
         Outcome::Record { rect } => {
@@ -688,4 +697,12 @@ fn auto_save(image: &Image) -> Option<PathBuf> {
     let stem = paths::timestamp_name(t().file_prefix);
     let path = paths::unique_path(&dir, &stem, "png");
     encode::save(image, &path).ok().map(|_| path)
+}
+
+/// Pins a snip on screen: where it was captured when it is the last snip, else at the cursor.
+pub fn pin_snip(image: Image) {
+    let origin = LAST_SNIP_RECT.with(|r| r.get())
+        .filter(|r| r.w == image.width as i32 && r.h == image.height as i32)
+        .map(|r| (r.x, r.y));
+    kirie_editor::pin(image, origin);
 }

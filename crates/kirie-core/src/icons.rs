@@ -41,6 +41,7 @@ pub enum Icon {
     Picture,
     Scissors,
     Trash,
+    Pin,
 }
 
 struct Pen<'a> {
@@ -278,6 +279,12 @@ fn shape(icon: Icon, p: &mut Pen) {
             p.l(2.5, 4.0, 13.5, 4.0);
             p.poly(&[(6.0, 4.0), (6.5, 2.0), (9.5, 2.0), (10.0, 4.0)], false);
             p.poly(&[(3.8, 4.0), (4.8, 14.0), (11.2, 14.0), (12.2, 4.0)], false);
+        }
+        Icon::Pin => {
+            // Push pin: cap, body flaring into a collar, then the needle.
+            p.l(5.0, 1.5, 11.0, 1.5);
+            p.poly(&[(6.5, 1.5), (6.5, 5.5), (4.0, 9.0), (12.0, 9.0), (9.5, 5.5), (9.5, 1.5)], false);
+            p.l(8.0, 9.0, 8.0, 14.5);
         }
     }
 }

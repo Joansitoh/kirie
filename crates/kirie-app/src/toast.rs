@@ -55,6 +55,14 @@ enum Kind {
         image: Option<Image>,
         on_open: OnOpenText,
     },
+    /// Text capture that found QR codes: their copied content, and the address the action
+    /// button opens when the content is a single web link.
+    Qr {
+        content: String,
+        url: Option<String>,
+        image: Option<Image>,
+        on_open: OnOpenText,
+    },
 }
 
 struct Toast {
@@ -134,6 +142,10 @@ fn texts(kind: &Kind) -> (&'static str, &'static str, &'static str) {
                 None => (st.text_none, st.text_none_body, st.open_in_editor),
             }
         }
+        Kind::Qr { url, .. } => {
+            let st = crate::strings::s();
+            (st.qr_copied, st.qr_copied_body, if url.is_some() { st.open_link } else { st.open_in_editor })
+        }
     }
 }
 
@@ -145,6 +157,12 @@ const TEXT_PREVIEW_CHARS: usize = 400;
 /// Shows (or replaces) the notification for a text capture.
 pub fn show_text(image: Image, text: Option<String>, on_open: OnOpenText) {
     open(Kind::Text { text, image: Some(image.clone()), on_open }, Some(image));
+}
+
+/// Shows (or replaces) the notification for a text capture that decoded QR codes.
+pub fn show_qr(image: Image, content: String, on_open: OnOpenText) {
+    let url = Some(content.trim().to_string()).filter(|c| kirie_editor::is_web_url(c));
+    open(Kind::Qr { content, url, image: Some(image.clone()), on_open }, Some(image));
 }
 
 /// Shows (or replaces) the notification for a snip.
@@ -164,7 +182,7 @@ fn open(kind: Kind, frame: Option<Image>) {
     let dpi = mon.dpi;
     let mut text = TextRenderer::new();
     let preview_h = match &kind {
-        Kind::Text { text: Some(_), .. } => TEXT_PREVIEW_H,
+        Kind::Text { text: Some(_), .. } | Kind::Qr { .. } => TEXT_PREVIEW_H,
         _ => PREVIEW_H,
     };
     let l = layout(dpi, &mut text, texts(&kind).1, preview_h);
@@ -241,16 +259,36 @@ fn play_badge(c: &mut Canvas, r: Rect, dpi: u32) {
     c.blend_mask(&m, Color::WHITE);
 }
 
-/// The card's "..." menu: turn the notifications off, or open the settings.
+/// The card's "..." menu: pin the snip, turn the notifications off, or open the settings.
 fn more_menu(hwnd: HWND, anchor: Rect, pal: Palette, dpi: u32) {
     let (_, off, settings_label) = strings();
-    let items = vec![
+    // Snips can also be pinned on screen.
+    let snip = if unsafe { IsWindow(hwnd) } != 0 {
+        unsafe { kirie_core::win::handler::<Toast>(hwnd) }.and_then(|toast| match &toast.kind {
+            Kind::Snip { image: Some(img), .. } => Some(img.clone()),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let mut items = Vec::new();
+    if snip.is_some() {
+        items.push(MenuItem::new(3, kirie_editor::pin_label()).icon(Icon::Pin));
+        items.push(MenuItem::separator());
+    }
+    items.extend([
         MenuItem::new(1, off).icon(Icon::Close),
         MenuItem::separator(),
         MenuItem::new(2, settings_label).icon(Icon::Settings),
-    ];
+    ]);
     let chosen = show_menu_right(hwnd, anchor, items, pal, dpi);
     match chosen {
+        Some(3) => {
+            hide();
+            if let Some(img) = snip {
+                crate::host::pin_snip(img);
+            }
+        }
         Some(1) => {
             settings::update(|s| s.show_toast = false);
             hide();
@@ -328,7 +366,12 @@ impl Toast {
                     self.thumb.width as i32,
                     self.thumb.height as i32,
                 );
-                if let Kind::Text { text: Some(copied), .. } = &self.kind {
+                let copied = match &self.kind {
+                    Kind::Text { text: Some(txt), .. } => Some(txt.as_str()),
+                    Kind::Qr { content, .. } => Some(content.as_str()),
+                    _ => None,
+                };
+                if let Some(copied) = copied {
                     let excerpt: String = copied.chars().take(TEXT_PREVIEW_CHARS).collect();
                     let inner = Rect::new(p.x + dp(12.0, d), p.y + dp(10.0, d), p.w - dp(24.0, d), p.h - dp(20.0, d));
                     c.set_clip(inner);
@@ -364,6 +407,22 @@ impl Toast {
                     let cb = *on_open;
                     hide();
                     // The editor may pump messages while it opens.
+                    defer(move || cb(img));
+                    return;
+                }
+            }
+            Kind::Qr { url, image, on_open, .. } => {
+                if let Some(url) = url.clone().filter(|_| self.l.action.contains(x, y)) {
+                    hide();
+                    // The shell can pump messages: run it outside this window procedure.
+                    defer(move || {
+                        kirie_editor::open_url(&url);
+                    });
+                    return;
+                }
+                if let Some(img) = image.take() {
+                    let cb = *on_open;
+                    hide();
                     defer(move || cb(img));
                     return;
                 }
