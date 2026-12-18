@@ -608,6 +608,8 @@ impl Editor {
         self.layout();
         let area = self.canvas_rect();
         self.vid = Some(VideoView::open(hwnd, path, area, self.dpi));
+        // Again, now with the recording's buttons (save, copy + formats, share).
+        self.layout();
         invalidate(hwnd);
     }
 
@@ -2278,6 +2280,8 @@ impl Editor {
             }
             Cmd::Copy => self.copy(hwnd),
             Cmd::CopyMenu => {
+                self.tip = None;
+                unsafe { KillTimer(hwnd, TIMER_TIP) };
                 if !popup_recently_closed() {
                     let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
                     defer(move || copy_menu(hwnd, anchor));

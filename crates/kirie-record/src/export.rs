@@ -254,8 +254,8 @@ fn make_gif(src: &Path, dest: &Path, q: GifQuality, report: &dyn Fn(f32) -> bool
             return Err(ExportError::Cancelled);
         }
         last_time = fr.time;
-        // Sample at the GIF frame rate (with half a frame of tolerance).
-        if fr.time + step / 2 < next_sample {
+        // Sample at the GIF frame rate (a quarter of a GIF frame early still counts).
+        if fr.time + step / 4 < next_sample {
             continue;
         }
         while next_sample <= fr.time {
