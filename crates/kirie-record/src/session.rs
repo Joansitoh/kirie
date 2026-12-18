@@ -292,7 +292,8 @@ fn countdown_tick() {
 
 fn begin_recording() {
     let Some((region, out, bar, shared)) = with(|s| (s.region, s.out, s.bar, s.shared.clone())) else { return };
-    let auto_save = kirie_core::settings::current().record_auto_save;
+    let prefs = kirie_core::settings::current();
+    let (auto_save, pointer) = (prefs.record_auto_save, prefs.record_pointer);
     with(|s| s.auto_save = auto_save);
     let dir = if auto_save {
         kirie_core::paths::auto_save_dir(kirie_core::paths::Media::Recording)
@@ -302,7 +303,8 @@ fn begin_recording() {
     let stem = kirie_core::paths::auto_name(s().file_prefix);
     let path = kirie_core::paths::unique_path(&dir, &stem, "mp4");
     shared.set(CMD_RUN);
-    let job = Job { region, out_w: out.0, out_h: out.1, path, shared, notify: bar as isize, msg: WM_RECORD_DONE };
+    let job =
+        Job { region, out_w: out.0, out_h: out.1, path, pointer, shared, notify: bar as isize, msg: WM_RECORD_DONE };
     let handle = std::thread::Builder::new().name("kirie-record".into()).spawn(move || worker::run(job));
     match handle {
         Ok(h) => {

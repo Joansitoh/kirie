@@ -71,6 +71,10 @@ pub struct EdStrings {
     pub monthly_folders_desc: &'static str,
     pub save_edits: &'static str,
     pub save_edits_desc: &'static str,
+    pub shot_pointer: &'static str,
+    pub shot_pointer_desc: &'static str,
+    pub record_pointer: &'static str,
+    pub record_pointer_desc: &'static str,
 }
 
 static ES: EdStrings = EdStrings {
@@ -135,6 +139,10 @@ static ES: EdStrings = EdStrings {
     monthly_folders_desc: "Las capturas y grabaciones se guardan en una subcarpeta por mes (AAAA-MM)",
     save_edits: "Guardar las ediciones automáticamente",
     save_edits_desc: "Las anotaciones de una captura guardada automáticamente se guardan en el mismo archivo",
+    shot_pointer: "Incluir el puntero del ratón",
+    shot_pointer_desc: "El puntero aparece en la captura, en la posición que tenía al iniciarla",
+    record_pointer: "Grabar el puntero del ratón",
+    record_pointer_desc: "El puntero aparece en las grabaciones de pantalla",
 };
 
 static EN: EdStrings = EdStrings {
@@ -200,6 +208,10 @@ static EN: EdStrings = EdStrings {
     monthly_folders_desc: "Screenshots and recordings go into a subfolder per month (YYYY-MM)",
     save_edits: "Save edits automatically",
     save_edits_desc: "Annotations on an automatically saved screenshot are saved to the same file",
+    shot_pointer: "Include the mouse pointer",
+    shot_pointer_desc: "The pointer appears in the screenshot, where it was when the snip started",
+    record_pointer: "Record the mouse pointer",
+    record_pointer_desc: "The pointer appears in screen recordings",
 };
 
 /// Current string table.

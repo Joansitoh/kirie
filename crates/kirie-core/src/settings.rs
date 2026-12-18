@@ -203,6 +203,10 @@ pub struct Settings {
     pub monthly_folders: bool,
     /// Annotating an automatically saved screenshot writes the result back to its file.
     pub save_edits: bool,
+    /// Screenshots include the mouse pointer, where it was when the snip started.
+    pub shot_pointer: bool,
+    /// Screen recordings include the mouse pointer.
+    pub record_pointer: bool,
 }
 
 impl Default for Settings {
@@ -241,6 +245,8 @@ impl Default for Settings {
             shot_format: ShotFormat::Png,
             monthly_folders: false,
             save_edits: false,
+            shot_pointer: false,
+            record_pointer: true,
         }
     }
 }
@@ -338,6 +344,8 @@ impl Settings {
                 "shot_format" => s.shot_format = ShotFormat::parse(v).unwrap_or(s.shot_format),
                 "monthly_folders" => s.monthly_folders = parse_bool(v).unwrap_or(s.monthly_folders),
                 "save_edits" => s.save_edits = parse_bool(v).unwrap_or(s.save_edits),
+                "shot_pointer" => s.shot_pointer = parse_bool(v).unwrap_or(s.shot_pointer),
+                "record_pointer" => s.record_pointer = parse_bool(v).unwrap_or(s.record_pointer),
                 _ => {}
             }
         }
@@ -395,6 +403,8 @@ impl Settings {
         kv("shot_format", self.shot_format.extension());
         kv("monthly_folders", b(self.monthly_folders));
         kv("save_edits", b(self.save_edits));
+        kv("shot_pointer", b(self.shot_pointer));
+        kv("record_pointer", b(self.record_pointer));
         o
     }
 
@@ -469,6 +479,8 @@ mod tests {
         s.shot_format = ShotFormat::Jpg;
         s.monthly_folders = true;
         s.save_edits = true;
+        s.shot_pointer = true;
+        s.record_pointer = false;
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
 
@@ -483,6 +495,17 @@ mod tests {
         let s = Settings::parse("name_pattern=banana\nshot_format=bmp");
         assert_eq!(s.name_pattern, NamePattern::Classic);
         assert_eq!(s.shot_format, ShotFormat::Png);
+    }
+
+    #[test]
+    fn pointer_defaults() {
+        // Same behavior as before the setting existed: recordings show the pointer, snips don't.
+        let s = Settings::parse("");
+        assert!(!s.shot_pointer);
+        assert!(s.record_pointer);
+        let s = Settings::parse("shot_pointer=on\nrecord_pointer=off");
+        assert!(s.shot_pointer);
+        assert!(!s.record_pointer);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::mem::zeroed;
 use std::ptr::null_mut;
 use std::rc::Rc;
 
-use kirie_capture::{capture, monitors, virtual_screen, visible_windows, window_at, WindowInfo};
+use kirie_capture::{capture, monitors, pointer_over, virtual_screen, visible_windows, window_at, Pointer, WindowInfo};
 use kirie_core::i18n::t;
 use kirie_core::icons::{self, Icon};
 use kirie_core::raster::{dim, polygon_mask, Mask};
@@ -63,6 +63,8 @@ pub struct Options {
     /// Start with the snip / recording switch on recording: rectangle selection only, no
     /// delay. The user can still switch either way from the toolbar.
     pub record: bool,
+    /// Paste the mouse pointer, where it is now, onto the captured image.
+    pub pointer: bool,
 }
 
 pub enum Outcome {
@@ -146,6 +148,8 @@ struct KbView {
 
 struct Overlay {
     shot: Image,
+    /// The pointer to paste onto the final image, when screenshots include it.
+    pointer: Option<Pointer>,
     origin: (i32, i32),
     windows: Vec<WindowInfo>,
     mode: SnipMode,
@@ -198,8 +202,13 @@ pub fn select(opts: &Options) -> Outcome {
     let Some(shot) = capture(vs) else {
         return Outcome::Cancelled { mode: opts.mode };
     };
+    let pointer = if opts.pointer { pointer_over(&shot, (vs.x, vs.y)) } else { None };
     if mode == SnipMode::Full {
-        return Outcome::Captured { image: shot, mode: SnipMode::Full, rect: vs };
+        let mut image = shot;
+        if let Some(p) = &pointer {
+            p.paste(&mut image, (vs.x, vs.y));
+        }
+        return Outcome::Captured { image, mode: SnipMode::Full, rect: vs };
     }
 
     // Toolbar goes on the monitor under the cursor.
@@ -221,6 +230,7 @@ pub fn select(opts: &Options) -> Outcome {
     let mons_client: Vec<Rect> = mons.iter().map(|m| m.rect.offset(-origin.0, -origin.1)).collect();
     let mut ov = Overlay {
         shot,
+        pointer,
         origin,
         windows,
         mode,
@@ -613,6 +623,13 @@ impl Overlay {
         }
     }
 
+    /// Adds the mouse pointer to `image`, the capture of screen area `rect`.
+    fn paste_pointer(&self, image: &mut Image, rect: Rect) {
+        if let Some(p) = &self.pointer {
+            p.paste(image, (rect.x, rect.y));
+        }
+    }
+
     fn screen_rect(&self, r: Rect) -> Rect {
         r.offset(self.origin.0, self.origin.1)
     }
@@ -627,7 +644,8 @@ impl Overlay {
             self.finish(hwnd, Outcome::Record { rect });
             return;
         }
-        let image = self.shot.crop(r);
+        let mut image = self.shot.crop(r);
+        self.paste_pointer(&mut image, rect);
         self.finish(hwnd, Outcome::Captured { image, mode: self.mode, rect });
     }
 
@@ -661,6 +679,7 @@ impl Overlay {
             }
         }
         let rect = self.screen_rect(bbox);
+        self.paste_pointer(&mut image, rect);
         self.finish(hwnd, Outcome::Captured { image, mode: SnipMode::Freeform, rect });
     }
 
@@ -871,8 +890,9 @@ impl Overlay {
             Btn::Mode(SnipMode::Full) => {
                 let r = self.client();
                 self.mode = SnipMode::Full;
-                let image = self.shot.clone();
+                let mut image = self.shot.clone();
                 let rect = self.screen_rect(r);
+                self.paste_pointer(&mut image, rect);
                 self.finish(hwnd, Outcome::Captured { image, mode: SnipMode::Full, rect });
             }
             Btn::Mode(m) => {

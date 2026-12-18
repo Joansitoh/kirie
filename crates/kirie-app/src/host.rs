@@ -588,6 +588,8 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
         palette: current_palette(),
         show_delay: !text,
         record,
+        // Not for text capture: a pointer over the words would only get in the OCR's way.
+        pointer: s.shot_pointer && !text,
     };
     let outcome = kirie_overlay::select(&opts);
     SNIPPING.with(|s| s.set(false));
