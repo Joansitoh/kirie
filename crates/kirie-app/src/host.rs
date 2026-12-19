@@ -53,6 +53,9 @@ const HOTKEY_PRTSC: i32 = 4;
 const TIMER_DELAY: usize = 10;
 const TIMER_THEME: usize = 11;
 const TIMER_UPDATE: usize = 12;
+const TIMER_WELCOME: usize = 13;
+/// The welcome card waits a moment after start-up, and again while something else is on screen.
+const WELCOME_DELAY_MS: u32 = 2_000;
 /// First update check after start-up, so it never competes with the launch.
 const UPDATE_FIRST_MS: u32 = 30_000;
 /// Time between checks while Kirie keeps running.
@@ -327,6 +330,8 @@ impl WindowProc for Host {
                 } else if wp == TIMER_UPDATE && settings::current().auto_update {
                     update::check();
                     unsafe { SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None) };
+                } else if wp == TIMER_WELCOME {
+                    offer_welcome(hwnd);
                 }
                 Some(0)
             }
@@ -438,6 +443,32 @@ fn on_settings_changed(old: &Settings, new: &Settings) {
     }
 }
 
+/// Shows the welcome card that offers to make Kirie the snipping tool. A snip, a recording or
+/// another card on screen postpones it.
+fn offer_welcome(hwnd: HWND) {
+    if settings::current().setup_asked {
+        return;
+    }
+    if SNIPPING.with(|s| s.get()) || kirie_record::is_active() || toast::is_showing() {
+        unsafe { SetTimer(hwnd, TIMER_WELCOME, WELCOME_DELAY_MS, None) };
+        return;
+    }
+    toast::show_welcome(welcome_answered);
+}
+
+/// "Use Kirie" starts it with Windows and gives it the snip shortcut and the Print Screen key
+/// (the settings hook applies both). Either answer is final: the card does not come back.
+fn welcome_answered(yes: bool) {
+    settings::update(|s| {
+        s.setup_asked = true;
+        if yes {
+            s.start_with_windows = true;
+            s.hotkey_win_shift_s = true;
+            s.hotkey_print_screen = true;
+        }
+    });
+}
+
 /// Creates the host window and runs the application until it quits.
 pub fn run(cmd: Command) -> i32 {
     let small = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
@@ -474,6 +505,14 @@ pub fn run(cmd: Command) -> i32 {
     update::set_hooks(update_changed, restart_for_update);
     if s.auto_update {
         unsafe { SetTimer(hwnd, TIMER_UPDATE, UPDATE_FIRST_MS, None) };
+    }
+    if !s.setup_asked {
+        if s.start_with_windows {
+            // Already set up by hand: there is nothing to offer.
+            settings::update(|s| s.setup_asked = true);
+        } else {
+            unsafe { SetTimer(hwnd, TIMER_WELCOME, WELCOME_DELAY_MS, None) };
+        }
     }
     kirie_editor::set_callbacks(kirie_editor::Callbacks {
         new_snip: |from| {

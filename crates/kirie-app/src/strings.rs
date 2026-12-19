@@ -1,4 +1,4 @@
-//! UI strings of the text capture shortcut (Spanish and English).
+//! UI strings of the host: tray, text capture and welcome card (Spanish and English).
 
 use kirie_core::i18n::{lang, Lang};
 
@@ -16,6 +16,10 @@ pub struct AppStrings {
     pub qr_copied: &'static str,
     pub qr_copied_body: &'static str,
     pub open_link: &'static str,
+    pub welcome_title: &'static str,
+    pub welcome_body: &'static str,
+    pub welcome_yes: &'static str,
+    pub welcome_no: &'static str,
 }
 
 static ES: AppStrings = AppStrings {
@@ -31,6 +35,10 @@ static ES: AppStrings = AppStrings {
     qr_copied: "Código QR copiado",
     qr_copied_body: "Su contenido está en el portapapeles.",
     open_link: "Abrir enlace",
+    welcome_title: "¿Usar Kirie como herramienta de recortes?",
+    welcome_body: "Kirie se iniciará con Windows y responderá a Win + Mayús + S y a la tecla Impr Pant en lugar de la herramienta de Windows. Puede cambiarlo en Configuración.",
+    welcome_yes: "Usar Kirie",
+    welcome_no: "Ahora no",
 };
 
 static EN: AppStrings = AppStrings {
@@ -47,6 +55,10 @@ static EN: AppStrings = AppStrings {
     qr_copied: "QR code copied",
     qr_copied_body: "Its content is on the clipboard.",
     open_link: "Open link",
+    welcome_title: "Use Kirie as your snipping tool?",
+    welcome_body: "Kirie will start with Windows and answer Win + Shift + S and the Print Screen key instead of the built-in tool. You can change this in Settings.",
+    welcome_yes: "Use Kirie",
+    welcome_no: "Not now",
 };
 
 pub fn s() -> &'static AppStrings {

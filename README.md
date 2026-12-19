@@ -42,6 +42,11 @@ The installer is per-user (no administrator rights), verifies the SHA-256 checks
 download, adds a Start menu shortcut and an *Apps & features* entry, and launches Kirie.
 Run the same command again at any time: it detects the installed version and offers to update.
 
+On its first start Kirie shows a card in the corner of the screen that offers to make it your
+snipping tool: it then starts with Windows and answers <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>
+and <kbd>Print Screen</kbd> in place of the built-in tool. *Not now* changes nothing; the same
+options are in Settings at any time.
+
 <details>
 <summary>More options (specific version, uninstall, start with Windows)</summary>
 
