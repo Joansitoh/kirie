@@ -12,6 +12,10 @@
 //! removed. A hook from a normal process does not see keys while an elevated window has focus;
 //! there the system shortcut wins.
 //!
+//! Keys typed through remote control and keyboard-sharing software (Mouse without Borders,
+//! Input Leap, Synergy...) arrive as injected input, so injected keys count like any other. Only
+//! the key Kirie injects itself (tagged with [`KIRIE_INPUT`]) is ignored.
+//!
 //! The same hook records new shortcuts for the settings page: while recording, every key chord
 //! is swallowed and posted to the page's window as [`WM_KEY_CAPTURED`].
 
@@ -33,8 +37,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PeekMessageW, PostMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-    UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_APP,
-    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 
 /// One shortcut: `RegisterHotKey` id (sent as `WM_HOTKEY`) and the message the hook posts.
@@ -66,6 +70,8 @@ static HOOK_THREAD: OnceLock<u32> = OnceLock::new();
 const WM_SYNC_HOOK: u32 = WM_APP + 1;
 /// How often the hook thread replaces a hook in use with a fresh one.
 const REFRESH_MS: u32 = 10_000;
+/// `dwExtraInfo` of the input Kirie sends itself, so the hook can tell it apart.
+const KIRIE_INPUT: usize = 0x4B49_5249; // "KIRI"
 
 fn pressed(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) < 0 }
@@ -102,7 +108,7 @@ unsafe fn mask_win_key() {
             wScan: 0,
             dwFlags: if i == 0 { 0 } else { KEYEVENTF_KEYUP },
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: KIRIE_INPUT,
         };
     }
     SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
@@ -115,7 +121,7 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let vk = k.vkCode;
-        if k.flags & LLKHF_INJECTED == 0 && !is_modifier(vk) {
+        if k.dwExtraInfo != KIRIE_INPUT && !is_modifier(vk) {
             let capture = CAPTURE.load(Ordering::Relaxed) as HWND;
             if !capture.is_null() {
                 if down {
