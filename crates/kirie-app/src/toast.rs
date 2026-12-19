@@ -1,6 +1,7 @@
 //! Kirie's own notification card (bottom-right corner) with a preview of the snip. Selecting it
 //! opens the editor, like the system toast of the Windows snipping experience. Text captures get
-//! the same card with the copied text. (Recordings open straight in the editor's player.)
+//! the same card with the copied text. (Recordings open straight in the editor's player.) The
+//! first start also shows a welcome card that offers to make Kirie the snipping tool.
 
 use std::cell::Cell;
 use std::mem::zeroed;
@@ -12,7 +13,7 @@ use kirie_core::icons::{self, Icon};
 use kirie_core::settings;
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
-use kirie_core::ui::{button_bg, show_menu_right, standard_button, MenuItem};
+use kirie_core::ui::{accent_button, button_bg, show_menu_right, standard_button, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dwm_set, rect_from_win, set_corners, set_dark_mode, x_lparam, y_lparam, BackBuffer,
     WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND, WM_MOUSELEAVE,
@@ -36,6 +37,8 @@ thread_local! {
 
 pub type OnOpen = fn(Image, Option<PathBuf>);
 pub type OnOpenText = fn(Image);
+/// The welcome card was answered: `true` to make Kirie the snipping tool.
+pub type OnAnswer = fn(bool);
 
 enum Kind {
     Snip {
@@ -57,6 +60,10 @@ enum Kind {
         url: Option<String>,
         image: Option<Image>,
         on_open: OnOpenText,
+    },
+    /// First start: make Kirie the snipping tool? Two buttons, no preview, stays until answered.
+    Welcome {
+        on_answer: OnAnswer,
     },
 }
 
@@ -80,11 +87,14 @@ enum Hit {
     More,
     Close,
     Action,
+    /// The welcome card's second button ("Not now").
+    Second,
     Body,
 }
 
 /// Card geometry, laid out like a Windows notification: header (logo, name, "...", close),
-/// title, wrapped body, a large preview and a full-width button.
+/// title, wrapped body, a large preview and a full-width button. Without a preview
+/// (`preview_h == 0`) the button row is split in two.
 #[derive(Clone, Copy)]
 struct Layout {
     w: i32,
@@ -95,6 +105,7 @@ struct Layout {
     body: Rect,
     preview: Rect,
     action: Rect,
+    second: Rect,
 }
 
 const CARD_W: f32 = 364.0;
@@ -112,8 +123,15 @@ fn layout(dpi: u32, text: &mut TextRenderer, body: &str, preview_h: f32) -> Layo
     let (_, bh) = text.measure_wrapped(body, dp(14.0, dpi), NORMAL, inner);
     let body = Rect::new(pad, title.bottom(), inner, bh.max(dp(20.0, dpi)));
     let preview = Rect::new(pad, body.bottom() + dp(8.0, dpi), inner, dp(preview_h, dpi));
-    let action = Rect::new(pad, preview.bottom() + dp(10.0, dpi), inner, bs);
-    Layout { w, h: action.bottom() + pad, more, close, title, body, preview, action }
+    let (action, second) = if preview_h > 0.0 {
+        (Rect::new(pad, preview.bottom() + dp(10.0, dpi), inner, bs), Rect::default())
+    } else {
+        let gap = dp(8.0, dpi);
+        let half = (inner - gap) / 2;
+        let y = body.bottom() + dp(16.0, dpi);
+        (Rect::new(pad, y, half, bs), Rect::new(pad + half + gap, y, inner - half - gap, bs))
+    };
+    Layout { w, h: action.bottom() + pad, more, close, title, body, preview, action, second }
 }
 
 fn strings() -> (&'static str, &'static str, &'static str) {
@@ -139,6 +157,10 @@ fn texts(kind: &Kind) -> (&'static str, &'static str, &'static str) {
             let st = crate::strings::s();
             (st.qr_copied, st.qr_copied_body, if url.is_some() { st.open_link } else { st.open_in_editor })
         }
+        Kind::Welcome { .. } => {
+            let st = crate::strings::s();
+            (st.welcome_title, st.welcome_body, st.welcome_yes)
+        }
     }
 }
 
@@ -158,6 +180,12 @@ pub fn show_qr(image: Image, content: String, on_open: OnOpenText) {
     open(Kind::Qr { content, url, image: Some(image.clone()), on_open }, Some(image));
 }
 
+/// Shows the first-start card that offers to make Kirie the snipping tool. It stays until one
+/// of its buttons or the close button is pressed (closing counts as "not now").
+pub fn show_welcome(on_answer: OnAnswer) {
+    open(Kind::Welcome { on_answer }, None);
+}
+
 /// Shows (or replaces) the notification for a snip.
 pub fn show(image: Image, path: Option<PathBuf>, copied: bool, on_open: OnOpen) {
     open(Kind::Snip { image: Some(image), path, copied, on_open }, None);
@@ -171,6 +199,7 @@ fn open(kind: Kind, frame: Option<Image>) {
     let mut text = TextRenderer::new();
     let preview_h = match &kind {
         Kind::Text { text: Some(_), .. } | Kind::Qr { .. } => TEXT_PREVIEW_H,
+        Kind::Welcome { .. } => 0.0,
         _ => PREVIEW_H,
     };
     let l = layout(dpi, &mut text, texts(&kind).1, preview_h);
@@ -183,6 +212,7 @@ fn open(kind: Kind, frame: Option<Image>) {
     let margin = dp(12.0, dpi);
     let rect = Rect::new(mon.work.right() - l.w - margin, mon.work.bottom() - l.h - margin, l.w, l.h);
     let pal = current_palette();
+    let sticky = matches!(kind, Kind::Welcome { .. });
     let state = Toast {
         kind,
         thumb,
@@ -217,9 +247,17 @@ fn open(kind: Kind, frame: Option<Image>) {
     dwm_set(hwnd, DWMWA_BORDER_COLOR, pal.flyout_border.colorref());
     unsafe {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(hwnd, TIMER_HIDE, 7000, None);
+        if !sticky {
+            SetTimer(hwnd, TIMER_HIDE, 7000, None);
+        }
     }
     TOAST.with(|t| t.set(hwnd));
+}
+
+/// A card is on screen.
+pub fn is_showing() -> bool {
+    let h = TOAST.with(|t| t.get());
+    !h.is_null() && unsafe { IsWindow(h) } != 0
 }
 
 /// Closes the notification if it is showing.
@@ -231,6 +269,13 @@ pub fn hide() {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
     }
+}
+
+/// Closes the welcome card and reports the answer outside the window procedure (it changes
+/// settings, which re-applies the shortcuts and the start-up entry).
+fn answer(on_answer: OnAnswer, yes: bool) {
+    hide();
+    defer(move || on_answer(yes));
 }
 
 /// The card's "..." menu: pin the snip, turn the notifications off, or open the settings.
@@ -283,14 +328,21 @@ fn more_menu(hwnd: HWND, anchor: Rect, pal: Palette, dpi: u32) {
 }
 
 impl Toast {
+    /// The welcome card waits for an answer: no "..." menu and no hiding on its own.
+    fn is_welcome(&self) -> bool {
+        matches!(self.kind, Kind::Welcome { .. })
+    }
+
     fn hit(&self, x: i32, y: i32) -> Hit {
         let l = &self.l;
         if l.close.contains(x, y) {
             Hit::Close
-        } else if l.more.contains(x, y) {
+        } else if l.more.contains(x, y) && !self.is_welcome() {
             Hit::More
         } else if l.action.contains(x, y) {
             Hit::Action
+        } else if l.second.contains(x, y) {
+            Hit::Second
         } else if x >= 0 && y >= 0 && x < l.w && y < l.h {
             Hit::Body
         } else {
@@ -313,6 +365,7 @@ impl Toast {
             let r = rect_from_win(&rc);
             self.buf.ensure(r.w, r.h);
             let (d, pal) = (self.dpi, self.pal);
+            let welcome = self.is_welcome();
             {
                 let mut c: Canvas = self.buf.canvas();
                 c.clear(pal.flyout);
@@ -323,38 +376,47 @@ impl Toast {
                 c.blit(&logo.pixels, logo.width as i32, logo.height as i32, dp(PAD, d), dp(14.0, d));
                 let hr = Rect::new(dp(PAD, d) + dp(28.0, d), dp(10.0, d), dp(200.0, d), dp(24.0, d));
                 self.text.draw(&mut c, "Kirie", hr, dp(12.0, d), NORMAL, pal.text, Align::Left);
-                button_bg(&mut c, l.more, &pal, self.hover == Hit::More, false, false, rad);
-                icons::draw_centered(&mut c, Icon::More, l.more, dpf(14.0, d), pal.text);
+                if !welcome {
+                    button_bg(&mut c, l.more, &pal, self.hover == Hit::More, false, false, rad);
+                    icons::draw_centered(&mut c, Icon::More, l.more, dpf(14.0, d), pal.text);
+                }
                 button_bg(&mut c, l.close, &pal, self.hover == Hit::Close, false, false, rad);
                 icons::draw_centered(&mut c, Icon::Close, l.close, dpf(12.0, d), pal.text);
                 let (title, body, action) = texts(&self.kind);
                 self.text.draw(&mut c, title, l.title, dp(14.0, d), SEMIBOLD, pal.text, Align::Left);
                 self.text.draw_wrapped(&mut c, body, l.body, dp(14.0, d), NORMAL, pal.text_secondary);
-                // Preview: the image letterboxed on a dark well.
-                let p = l.preview;
-                let well = if pal.dark { Color::hex(0x0A0A0A) } else { Color::hex(0xE5E5E5) };
-                c.fill_round_rect(p.x as f32, p.y as f32, p.w as f32, p.h as f32, rad, well);
-                let th = Rect::new(
-                    p.x + (p.w - self.thumb.width as i32) / 2,
-                    p.y + (p.h - self.thumb.height as i32) / 2,
-                    self.thumb.width as i32,
-                    self.thumb.height as i32,
-                );
-                let copied = match &self.kind {
-                    Kind::Text { text: Some(txt), .. } => Some(txt.as_str()),
-                    Kind::Qr { content, .. } => Some(content.as_str()),
-                    _ => None,
-                };
-                if let Some(copied) = copied {
-                    let excerpt: String = copied.chars().take(TEXT_PREVIEW_CHARS).collect();
-                    let inner = Rect::new(p.x + dp(12.0, d), p.y + dp(10.0, d), p.w - dp(24.0, d), p.h - dp(20.0, d));
-                    c.set_clip(inner);
-                    self.text.draw_wrapped(&mut c, excerpt.trim(), inner, dp(13.0, d), NORMAL, pal.text);
-                    c.reset_clip();
+                if welcome {
+                    accent_button(&mut c, &mut self.text, l.action, action, &pal, self.hover == Hit::Action, d);
+                    let no = crate::strings::s().welcome_no;
+                    standard_button(&mut c, &mut self.text, l.second, no, &pal, self.hover == Hit::Second, d);
                 } else {
-                    c.blit(&self.thumb.pixels, th.w, th.h, th.x, th.y);
+                    // Preview: the image letterboxed on a dark well.
+                    let p = l.preview;
+                    let well = if pal.dark { Color::hex(0x0A0A0A) } else { Color::hex(0xE5E5E5) };
+                    c.fill_round_rect(p.x as f32, p.y as f32, p.w as f32, p.h as f32, rad, well);
+                    let th = Rect::new(
+                        p.x + (p.w - self.thumb.width as i32) / 2,
+                        p.y + (p.h - self.thumb.height as i32) / 2,
+                        self.thumb.width as i32,
+                        self.thumb.height as i32,
+                    );
+                    let copied = match &self.kind {
+                        Kind::Text { text: Some(txt), .. } => Some(txt.as_str()),
+                        Kind::Qr { content, .. } => Some(content.as_str()),
+                        _ => None,
+                    };
+                    if let Some(copied) = copied {
+                        let excerpt: String = copied.chars().take(TEXT_PREVIEW_CHARS).collect();
+                        let inner =
+                            Rect::new(p.x + dp(12.0, d), p.y + dp(10.0, d), p.w - dp(24.0, d), p.h - dp(20.0, d));
+                        c.set_clip(inner);
+                        self.text.draw_wrapped(&mut c, excerpt.trim(), inner, dp(13.0, d), NORMAL, pal.text);
+                        c.reset_clip();
+                    } else {
+                        c.blit(&self.thumb.pixels, th.w, th.h, th.x, th.y);
+                    }
+                    standard_button(&mut c, &mut self.text, l.action, action, &pal, self.hover == Hit::Action, d);
                 }
-                standard_button(&mut c, &mut self.text, l.action, action, &pal, self.hover == Hit::Action, d);
             }
             self.buf.present(hdc, r);
             EndPaint(hwnd, &ps);
@@ -398,6 +460,15 @@ impl Toast {
                     return;
                 }
             }
+            Kind::Welcome { on_answer } => {
+                let yes = self.l.action.contains(x, y);
+                if !yes && !self.l.second.contains(x, y) {
+                    // A click on the text is not an answer.
+                    return;
+                }
+                answer(*on_answer, yes);
+                return;
+            }
         }
         hide();
     }
@@ -438,7 +509,7 @@ impl WindowProc for Toast {
                 self.hover = Hit::None;
                 unsafe {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
-                    if !self.menu_open {
+                    if !self.menu_open && !self.is_welcome() {
                         SetTimer(hwnd, TIMER_HIDE, 4000, None);
                     }
                 }
@@ -447,7 +518,10 @@ impl WindowProc for Toast {
             WM_LBUTTONUP => {
                 let (x, y) = (x_lparam(lp), y_lparam(lp));
                 match self.hit(x, y) {
-                    Hit::Close => hide(),
+                    Hit::Close => match self.kind {
+                        Kind::Welcome { on_answer } => answer(on_answer, false),
+                        _ => hide(),
+                    },
                     Hit::More => {
                         self.menu_open = true;
                         unsafe { KillTimer(hwnd, TIMER_HIDE) };

@@ -209,6 +209,8 @@ pub struct Settings {
     pub record_pointer: bool,
     /// Look for new versions in the background and download them (they install at the next start).
     pub auto_update: bool,
+    /// The welcome card that offers to make Kirie the snipping tool was answered.
+    pub setup_asked: bool,
 }
 
 impl Default for Settings {
@@ -250,6 +252,7 @@ impl Default for Settings {
             shot_pointer: false,
             record_pointer: true,
             auto_update: true,
+            setup_asked: false,
         }
     }
 }
@@ -350,6 +353,7 @@ impl Settings {
                 "shot_pointer" => s.shot_pointer = parse_bool(v).unwrap_or(s.shot_pointer),
                 "record_pointer" => s.record_pointer = parse_bool(v).unwrap_or(s.record_pointer),
                 "auto_update" => s.auto_update = parse_bool(v).unwrap_or(s.auto_update),
+                "setup_asked" => s.setup_asked = parse_bool(v).unwrap_or(s.setup_asked),
                 _ => {}
             }
         }
@@ -410,6 +414,7 @@ impl Settings {
         kv("shot_pointer", b(self.shot_pointer));
         kv("record_pointer", b(self.record_pointer));
         kv("auto_update", b(self.auto_update));
+        kv("setup_asked", b(self.setup_asked));
         o
     }
 
@@ -487,6 +492,7 @@ mod tests {
         s.shot_pointer = true;
         s.record_pointer = false;
         s.auto_update = false;
+        s.setup_asked = true;
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
 
@@ -501,6 +507,13 @@ mod tests {
         let s = Settings::parse("name_pattern=banana\nshot_format=bmp");
         assert_eq!(s.name_pattern, NamePattern::Classic);
         assert_eq!(s.shot_format, ShotFormat::Png);
+    }
+
+    #[test]
+    fn welcome_is_pending_until_answered() {
+        // Settings files from before the welcome card existed get it once too.
+        assert!(!Settings::parse("start_with_windows=false").setup_asked);
+        assert!(Settings::parse("setup_asked=true").setup_asked);
     }
 
     #[test]
