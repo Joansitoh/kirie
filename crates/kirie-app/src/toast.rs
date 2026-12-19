@@ -62,7 +62,9 @@ enum Kind {
         on_open: OnOpenText,
     },
     /// First start: make Kirie the snipping tool? Two buttons, no preview, stays until answered.
-    Welcome { on_answer: OnAnswer },
+    Welcome {
+        on_answer: OnAnswer,
+    },
 }
 
 struct Toast {
@@ -363,6 +365,7 @@ impl Toast {
             let r = rect_from_win(&rc);
             self.buf.ensure(r.w, r.h);
             let (d, pal) = (self.dpi, self.pal);
+            let welcome = self.is_welcome();
             {
                 let mut c: Canvas = self.buf.canvas();
                 c.clear(pal.flyout);
@@ -373,7 +376,7 @@ impl Toast {
                 c.blit(&logo.pixels, logo.width as i32, logo.height as i32, dp(PAD, d), dp(14.0, d));
                 let hr = Rect::new(dp(PAD, d) + dp(28.0, d), dp(10.0, d), dp(200.0, d), dp(24.0, d));
                 self.text.draw(&mut c, "Kirie", hr, dp(12.0, d), NORMAL, pal.text, Align::Left);
-                if !self.is_welcome() {
+                if !welcome {
                     button_bg(&mut c, l.more, &pal, self.hover == Hit::More, false, false, rad);
                     icons::draw_centered(&mut c, Icon::More, l.more, dpf(14.0, d), pal.text);
                 }
@@ -382,7 +385,7 @@ impl Toast {
                 let (title, body, action) = texts(&self.kind);
                 self.text.draw(&mut c, title, l.title, dp(14.0, d), SEMIBOLD, pal.text, Align::Left);
                 self.text.draw_wrapped(&mut c, body, l.body, dp(14.0, d), NORMAL, pal.text_secondary);
-                if self.is_welcome() {
+                if welcome {
                     accent_button(&mut c, &mut self.text, l.action, action, &pal, self.hover == Hit::Action, d);
                     let no = crate::strings::s().welcome_no;
                     standard_button(&mut c, &mut self.text, l.second, no, &pal, self.hover == Hit::Second, d);
