@@ -2,6 +2,10 @@
 //! bar (start, pause/resume, stop, discard, elapsed time) and the 3-2-1 countdown. All three
 //! windows are excluded from screen capture.
 //!
+//! Until recording starts the region can still be adjusted: the frame is then a layered window
+//! with grips that moves (drag inside) and resizes (drag an edge or a corner), and the control
+//! bar follows it. Start swaps it for the thin frame, which lets clicks through to the apps.
+//!
 //! The session lives in a thread-local; window procedures only record what happened and queue
 //! the actual work with [`defer`], so no handler touches another window's state re-entrantly.
 
@@ -21,19 +25,21 @@ use kirie_core::win::{
     x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND, WM_MOUSELEAVE,
 };
 use kirie_core::{Canvas, Color, Rect};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CombineRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
-    ScreenToClient, SetWindowRgn, PAINTSTRUCT, RGN_DIFF,
+    ScreenToClient, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, PAINTSTRUCT, RGN_DIFF,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN, VK_SPACE,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetClientRect, IsWindow, KillTimer, SetTimer, SetWindowDisplayAffinity, ShowWindow, CS_DROPSHADOW,
-    HTCAPTION, HTCLIENT, HTTRANSPARENT, IDC_ARROW, MA_NOACTIVATE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    DestroyWindow, GetClientRect, GetCursorPos, IsWindow, KillTimer, LoadCursorW, SetCursor, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_DROPSHADOW, HTCAPTION, HTCLIENT,
+    HTTRANSPARENT, IDC_ARROW, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MA_NOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE,
+    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -76,7 +82,10 @@ struct Session {
     dpi: u32,
     phase: Phase,
     countdown: u32,
+    /// Thin frame shown while recording (null before).
     frame: HWND,
+    /// Adjustable frame shown before recording starts (null after).
+    edit: HWND,
     bar: HWND,
     count: HWND,
     shared: Arc<Shared>,
@@ -171,15 +180,11 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
     let mons = kirie_capture::monitors();
     let (cx, cy) = region.center();
     let mon = mons.iter().find(|m| m.rect.contains(cx, cy)).or_else(|| mons.first()).copied();
-    let (work, dpi) = match mon {
-        Some(m) => (m.work, m.dpi),
-        None => (region, 96),
-    };
-    let border = dp(2.0, dpi).max(2);
-    let frame = create_frame(region, border);
-    let bar = create_bar(region, border, work, pal, dpi);
+    let dpi = mon.map_or(96, |m| m.dpi);
+    let edit = create_edit(region, pal, dpi);
+    let bar = create_bar(region, pal, dpi);
     if bar.is_null() {
-        destroy(frame);
+        destroy(edit);
         return false;
     }
     SESSION.with(|s| {
@@ -190,7 +195,8 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
             dpi,
             phase: Phase::Ready,
             countdown: 0,
-            frame,
+            frame: null_mut(),
+            edit,
             bar,
             count: null_mut(),
             shared: Arc::new(Shared::new()),
@@ -201,13 +207,59 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
     });
     sync_ui();
     unsafe {
-        if !frame.is_null() {
-            ShowWindow(frame, SW_SHOWNOACTIVATE);
+        if !edit.is_null() {
+            ShowWindow(edit, SW_SHOWNOACTIVATE);
         }
         ShowWindow(bar, SW_SHOW);
     }
     force_foreground(bar);
     true
+}
+
+fn frame_border(dpi: u32) -> i32 {
+    dp(2.0, dpi).max(2)
+}
+
+/// Where the control bar goes for `region`: centred below it, else above it, else inside it,
+/// on the work area of the monitor that holds the region's centre.
+fn bar_position(region: Rect, w: i32, h: i32, dpi: u32) -> (i32, i32) {
+    let mons = kirie_capture::monitors();
+    let (cx, cy) = region.center();
+    let work = mons.iter().find(|m| m.rect.contains(cx, cy)).or_else(|| mons.first()).map(|m| m.work);
+    let work = work.unwrap_or(region);
+    let (border, gap) = (frame_border(dpi), dp(8.0, dpi));
+    let x = (region.x + (region.w - w) / 2).clamp(work.x, (work.right() - w).max(work.x));
+    let below = region.bottom() + border + gap;
+    let above = region.y - border - gap - h;
+    let y = if below + h <= work.bottom() {
+        below
+    } else if above >= work.y {
+        above
+    } else {
+        // No room outside: sit inside the region (excluded from the video anyway).
+        (region.bottom() - h - gap).max(work.y)
+    };
+    (x, y)
+}
+
+/// The region was moved or resized before recording: keep it and bring the bar along. Once
+/// the countdown has begun the region is final and late reports are ignored.
+fn region_changed(region: Rect) {
+    let Some(Some((bar, dpi))) = with(|s| {
+        if s.phase != Phase::Ready {
+            return None;
+        }
+        s.region = region;
+        s.out = output_size(region.w, region.h);
+        Some((s.bar, s.dpi))
+    }) else {
+        return;
+    };
+    let mut rc: RECT = unsafe { zeroed() };
+    unsafe { GetClientRect(bar, &mut rc) };
+    let r = rect_from_win(&rc);
+    let (x, y) = bar_position(region, r.w, r.h, dpi);
+    unsafe { SetWindowPos(bar, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
 /// Pushes the session phase to the frame colour and the control bar.
@@ -254,14 +306,25 @@ fn set_cmd(phase: Phase, cmd: u8) {
 }
 
 fn begin_countdown() {
-    let Some((region, pal, dpi, bar)) = with(|s| (s.region, s.pal, s.dpi, s.bar)) else { return };
+    let Some((region, pal, dpi, bar, edit)) = with(|s| (s.region, s.pal, s.dpi, s.bar, s.edit)) else { return };
+    // The region is final now: the adjustable frame gives way to the click-through one.
+    let region = normalize_region(region, kirie_capture::virtual_screen());
+    destroy(edit);
+    let frame = create_frame(region, frame_border(dpi));
     let count = create_countdown(region, pal, dpi);
     with(|s| {
+        s.region = region;
+        s.out = output_size(region.w, region.h);
+        s.edit = null_mut();
+        s.frame = frame;
         s.phase = Phase::Countdown;
         s.countdown = COUNTDOWN;
         s.count = count;
     });
     unsafe {
+        if !frame.is_null() {
+            ShowWindow(frame, SW_SHOWNOACTIVATE);
+        }
         if !count.is_null() {
             ShowWindow(count, SW_SHOWNOACTIVATE);
         }
@@ -366,6 +429,7 @@ fn end(outcome: Outcome) {
     }
     destroy(sess.count);
     destroy(sess.bar);
+    destroy(sess.edit);
     destroy(sess.frame);
     (sess.on_done)(outcome);
 }
@@ -436,6 +500,227 @@ impl WindowProc for FrameWin {
                 EndPaint(hwnd, &ps);
                 Some(0)
             },
+            _ => None,
+        }
+    }
+}
+
+// --- Adjustable frame (before recording) -----------------------------------------------------
+
+/// Part of the region a drag takes: any mix of its edges, or the whole region.
+const GRIP_LEFT: u8 = 1;
+const GRIP_TOP: u8 = 2;
+const GRIP_RIGHT: u8 = 4;
+const GRIP_BOTTOM: u8 = 8;
+const GRIP_MOVE: u8 = 16;
+
+/// Grip radius and how close to an edge the pointer must be to take it (dp).
+const GRIP_RADIUS: f32 = 6.0;
+const GRIP_REACH: f32 = 8.0;
+/// Room around the region for the grips (dp).
+const EDIT_MARGIN: f32 = 10.0;
+
+/// What a press at `(x, y)` (screen) would drag: edges within `reach` of the pointer, else the
+/// whole region when inside it, else nothing (0).
+fn grip_at(region: Rect, x: i32, y: i32, reach: i32) -> u8 {
+    let outer = region.inflate(reach);
+    if !outer.contains(x, y) {
+        return 0;
+    }
+    let mut g = 0;
+    let (dl, dr) = ((x - region.x).abs(), (x - region.right()).abs());
+    if dl <= reach || dr <= reach {
+        g |= if dl <= dr { GRIP_LEFT } else { GRIP_RIGHT };
+    }
+    let (dt, db) = ((y - region.y).abs(), (y - region.bottom()).abs());
+    if dt <= reach || db <= reach {
+        g |= if dt <= db { GRIP_TOP } else { GRIP_BOTTOM };
+    }
+    if g == 0 && region.contains(x, y) {
+        GRIP_MOVE
+    } else {
+        g
+    }
+}
+
+/// `start` dragged by `(dx, dy)` through `grip`, kept inside `bounds` and at least `min` wide
+/// and tall.
+fn drag_region(start: Rect, grip: u8, dx: i32, dy: i32, bounds: Rect, min: i32) -> Rect {
+    if grip & GRIP_MOVE != 0 {
+        let x = (start.x + dx).clamp(bounds.x, (bounds.right() - start.w).max(bounds.x));
+        let y = (start.y + dy).clamp(bounds.y, (bounds.bottom() - start.h).max(bounds.y));
+        return Rect::new(x, y, start.w, start.h);
+    }
+    let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.right(), start.bottom());
+    if grip & GRIP_LEFT != 0 {
+        l = (l + dx).clamp(bounds.x, (r - min).max(bounds.x));
+    }
+    if grip & GRIP_RIGHT != 0 {
+        r = (r + dx).clamp((l + min).min(bounds.right()), bounds.right());
+    }
+    if grip & GRIP_TOP != 0 {
+        t = (t + dy).clamp(bounds.y, (b - min).max(bounds.y));
+    }
+    if grip & GRIP_BOTTOM != 0 {
+        b = (b + dy).clamp((t + min).min(bounds.bottom()), bounds.bottom());
+    }
+    Rect::new(l, t, r - l, b - t)
+}
+
+fn grip_cursor(grip: u8) -> windows_sys::core::PCWSTR {
+    let (h, v) = (grip & (GRIP_LEFT | GRIP_RIGHT), grip & (GRIP_TOP | GRIP_BOTTOM));
+    if grip & GRIP_MOVE != 0 {
+        IDC_SIZEALL
+    } else if grip == (GRIP_LEFT | GRIP_TOP) || grip == (GRIP_RIGHT | GRIP_BOTTOM) {
+        IDC_SIZENWSE
+    } else if h != 0 && v != 0 {
+        IDC_SIZENESW
+    } else if h != 0 {
+        IDC_SIZEWE
+    } else if v != 0 {
+        IDC_SIZENS
+    } else {
+        IDC_ARROW
+    }
+}
+
+/// The region before recording: border and grips drawn on a per-pixel-alpha window. The inside
+/// is almost transparent (alpha 1) so it still takes the mouse for moving.
+struct EditWin {
+    region: Rect,
+    pal: Palette,
+    dpi: u32,
+    buf: BackBuffer,
+    /// Grip being dragged, pointer and region when the drag began.
+    drag: Option<(u8, POINT, Rect)>,
+}
+
+fn create_edit(region: Rect, pal: Palette, dpi: u32) -> HWND {
+    let hwnd = create_window(
+        &WindowSpec {
+            class: "Kirie.RecordAdjust",
+            title: "",
+            style: WS_POPUP,
+            ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            rect: region.inflate(dp(EDIT_MARGIN, dpi)),
+            parent: null_mut(),
+            cursor: IDC_ARROW,
+            icon: null_mut(),
+            class_style: 0,
+        },
+        EditWin { region, pal, dpi, buf: BackBuffer::new(), drag: None },
+    );
+    if hwnd.is_null() {
+        return hwnd;
+    }
+    exclude_from_capture(hwnd);
+    if let Some(e) = unsafe { handler::<EditWin>(hwnd) } {
+        e.render(hwnd);
+    }
+    hwnd
+}
+
+impl EditWin {
+    /// Draws the frame and moves the window around the current region.
+    fn render(&mut self, hwnd: HWND) {
+        let d = self.dpi;
+        let m = dp(EDIT_MARGIN, d);
+        let outer = self.region.inflate(m);
+        self.buf.ensure(outer.w, outer.h);
+        let (w, h) = self.buf.size();
+        if w != outer.w || h != outer.h {
+            return;
+        }
+        let accent = self.pal.accent;
+        {
+            let mut c = self.buf.canvas();
+            c.set_rect(Rect::new(0, 0, w, h), 0);
+            let inner = Rect::new(m, m, self.region.w, self.region.h);
+            c.set_rect(inner, 0x0100_0000);
+            let b = frame_border(d);
+            let ring = inner.inflate(b);
+            c.fill_rect(Rect::new(ring.x, ring.y, ring.w, b), accent);
+            c.fill_rect(Rect::new(ring.x, inner.bottom(), ring.w, b), accent);
+            c.fill_rect(Rect::new(ring.x, inner.y, b, inner.h), accent);
+            c.fill_rect(Rect::new(inner.right(), inner.y, b, inner.h), accent);
+            let (l, t, r, btm) = (inner.x as f32, inner.y as f32, inner.right() as f32, inner.bottom() as f32);
+            let (mx, my) = ((l + r) / 2.0, (t + btm) / 2.0);
+            let rad = dpf(GRIP_RADIUS, d);
+            for (gx, gy) in [(l, t), (mx, t), (r, t), (r, my), (r, btm), (mx, btm), (l, btm), (l, my)] {
+                c.fill_circle(gx, gy, rad, Color::WHITE);
+                c.stroke_circle(gx, gy, rad, dpf(1.5, d), accent);
+            }
+        }
+        let pos = POINT { x: outer.x, y: outer.y };
+        let size = SIZE { cx: w, cy: h };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe { UpdateLayeredWindow(hwnd, null_mut(), &pos, &size, self.buf.dc(), &src, 0, &blend, ULW_ALPHA) };
+    }
+
+    fn grip_under_pointer(&self) -> (u8, POINT) {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut p) };
+        (grip_at(self.region, p.x, p.y, dp(GRIP_REACH, self.dpi)), p)
+    }
+}
+
+impl WindowProc for EditWin {
+    fn handle(&mut self, hwnd: HWND, msg: u32, _wp: WPARAM, _lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_ERASEBKGND => Some(1),
+            // The control bar keeps the keyboard (Enter starts, Esc cancels).
+            WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT),
+            WM_SETCURSOR => {
+                let grip = match self.drag {
+                    Some((g, _, _)) => g,
+                    None => self.grip_under_pointer().0,
+                };
+                unsafe { SetCursor(LoadCursorW(null_mut(), grip_cursor(grip))) };
+                Some(1)
+            }
+            WM_LBUTTONDOWN => {
+                let (grip, p) = self.grip_under_pointer();
+                if grip != 0 {
+                    self.drag = Some((grip, p, self.region));
+                    unsafe { SetCapture(hwnd) };
+                }
+                Some(0)
+            }
+            WM_MOUSEMOVE => {
+                if let Some((grip, p0, r0)) = self.drag {
+                    let mut p = POINT { x: 0, y: 0 };
+                    unsafe { GetCursorPos(&mut p) };
+                    let bounds = kirie_capture::virtual_screen();
+                    let r = drag_region(r0, grip, p.x - p0.x, p.y - p0.y, bounds, MIN_SIZE);
+                    if r != self.region {
+                        self.region = r;
+                        self.render(hwnd);
+                        defer(move || region_changed(r));
+                    }
+                }
+                Some(0)
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                if self.drag.take().is_some() {
+                    if msg == WM_LBUTTONUP {
+                        unsafe { ReleaseCapture() };
+                    }
+                    // Even sizes for the encoder, settled when the drag ends.
+                    let r = normalize_region(self.region, kirie_capture::virtual_screen());
+                    if r != self.region {
+                        self.region = r;
+                        self.render(hwnd);
+                    }
+                    defer(move || region_changed(r));
+                }
+                Some(0)
+            }
             _ => None,
         }
     }
@@ -562,21 +847,10 @@ fn layout_bar(text: &mut TextRenderer, dpi: u32) -> (i32, i32, Vec<(Btn, Rect)>,
     (x, h, buttons, seps, timer)
 }
 
-fn create_bar(region: Rect, border: i32, work: Rect, pal: Palette, dpi: u32) -> HWND {
+fn create_bar(region: Rect, pal: Palette, dpi: u32) -> HWND {
     let mut text = TextRenderer::new();
     let (w, h, buttons, seps, timer_rect) = layout_bar(&mut text, dpi);
-    let gap = dp(8.0, dpi);
-    let x = (region.x + (region.w - w) / 2).clamp(work.x, (work.right() - w).max(work.x));
-    let below = region.bottom() + border + gap;
-    let above = region.y - border - gap - h;
-    let y = if below + h <= work.bottom() {
-        below
-    } else if above >= work.y {
-        above
-    } else {
-        // No room outside: sit inside the region (excluded from the video anyway).
-        (region.bottom() - h - gap).max(work.y)
-    };
+    let (x, y) = bar_position(region, w, h, dpi);
     let state = BarWin {
         pal,
         dpi,
@@ -860,6 +1134,46 @@ mod tests {
         let (w, h) = output_size(5120, 1440);
         assert!(w <= MAX_W && h <= MAX_H && w % 2 == 0 && h % 2 == 0);
         assert_eq!(w, 4096);
+    }
+
+    #[test]
+    fn grips_follow_the_pointer() {
+        let r = Rect::new(100, 100, 200, 100);
+        assert_eq!(grip_at(r, 150, 150, 8), GRIP_MOVE);
+        assert_eq!(grip_at(r, 102, 150, 8), GRIP_LEFT);
+        assert_eq!(grip_at(r, 297, 150, 8), GRIP_RIGHT);
+        assert_eq!(grip_at(r, 200, 95, 8), GRIP_TOP);
+        assert_eq!(grip_at(r, 200, 204, 8), GRIP_BOTTOM);
+        assert_eq!(grip_at(r, 95, 95, 8), GRIP_LEFT | GRIP_TOP);
+        assert_eq!(grip_at(r, 305, 205, 8), GRIP_RIGHT | GRIP_BOTTOM);
+        assert_eq!(grip_at(r, 50, 50, 8), 0);
+        // A region narrower than the reach still picks the nearer edge.
+        let thin = Rect::new(100, 100, 10, 100);
+        assert_eq!(grip_at(thin, 102, 150, 8), GRIP_LEFT);
+        assert_eq!(grip_at(thin, 109, 150, 8), GRIP_RIGHT);
+    }
+
+    #[test]
+    fn drag_moves_inside_the_screen() {
+        let b = Rect::new(0, 0, 1920, 1080);
+        let r = Rect::new(100, 100, 200, 100);
+        assert_eq!(drag_region(r, GRIP_MOVE, 50, -20, b, 32), Rect::new(150, 80, 200, 100));
+        assert_eq!(drag_region(r, GRIP_MOVE, -500, -500, b, 32), Rect::new(0, 0, 200, 100));
+        assert_eq!(drag_region(r, GRIP_MOVE, 5000, 5000, b, 32), Rect::new(1720, 980, 200, 100));
+    }
+
+    #[test]
+    fn drag_resizes_and_keeps_a_minimum() {
+        let b = Rect::new(0, 0, 1920, 1080);
+        let r = Rect::new(100, 100, 200, 100);
+        assert_eq!(drag_region(r, GRIP_RIGHT | GRIP_BOTTOM, 40, 30, b, 32), Rect::new(100, 100, 240, 130));
+        assert_eq!(drag_region(r, GRIP_LEFT | GRIP_TOP, -40, -30, b, 32), Rect::new(60, 70, 240, 130));
+        // Pushing an edge past the other one stops at the minimum size.
+        assert_eq!(drag_region(r, GRIP_LEFT, 500, 0, b, 32), Rect::new(268, 100, 32, 100));
+        assert_eq!(drag_region(r, GRIP_TOP, 0, 500, b, 32), Rect::new(100, 168, 200, 32));
+        // And edges stop at the screen.
+        assert_eq!(drag_region(r, GRIP_RIGHT, 5000, 0, b, 32), Rect::new(100, 100, 1820, 100));
+        assert_eq!(drag_region(r, GRIP_LEFT, -5000, 0, b, 32), Rect::new(0, 100, 300, 100));
     }
 
     #[test]
