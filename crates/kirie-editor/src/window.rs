@@ -23,33 +23,35 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GdiFlush, IntersectClipRect, InvalidateRect, RestoreDC, SaveDC, ScreenToClient,
     SetBrushOrgEx, SetStretchBltMode, StretchBlt, COLORONCOLOR, HALFTONE, PAINTSTRUCT, SRCCOPY,
 };
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE,
-    VK_RETURN, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsWindow, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MINMAXINFO,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
-    WM_SYSKEYDOWN, WM_TIMER, WS_OVERLAPPEDWINDOW,
+    GetClientRect, GetWindowThreadProcessId, IsWindow, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, SetCursor,
+    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNO,
+    MB_YESNOCANCEL, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::actions;
-use crate::doc::{blend_ink, blend_layers, constrain, Document, Edit, InkKind, Item as Mark, Shape, ShapeKind, Stroke};
-use crate::flyout::{InkFlyout, HIGHLIGHTER_COLORS, PEN_COLORS};
+use crate::doc::{blend_ink, constrain, paint_item, Document, Edit, InkKind, Item as Mark, Shape, ShapeKind, Stroke};
+use crate::flyout::{InkFlyout, Sample, HIGHLIGHTER_COLORS, PEN_COLORS};
 use crate::glyphs::{self, Glyph};
 use crate::guides::{Protractor, Ruler};
 use crate::ocr::{self, Outcome, WM_APP_OCR};
 use crate::redact;
 use crate::settings_page::{PageEvent, SettingsPage};
 use crate::strings;
+use crate::textmark::{contrast, Step, TextEdit};
 use crate::textsel::{covered, ordered, OcrText, RectF};
-use crate::video::{self, CopyAs, VideoView, TIMER_EXPORT, WM_APP_EXPORT, WM_APP_VIDEO};
+use crate::video::{self, CopyAs, VideoCursor, VideoView, TIMER_EXPORT, WM_APP_EXPORT, WM_APP_VIDEO};
 
 pub const WM_APP_LOAD: u32 = WM_APP + 20;
 pub const WM_APP_REFRESH: u32 = WM_APP + 21;
@@ -59,6 +61,16 @@ pub const WM_APP_SETTINGS: u32 = WM_APP + 23;
 pub const WM_APP_TEXT_MODE: u32 = WM_APP + 24;
 const TIMER_TIP: usize = 1;
 const TIMER_FLASH: usize = 2;
+/// Automatic copy of the edited image, a moment after the last change.
+const TIMER_COPY: usize = 40;
+/// Blinking caret of the text being typed.
+const TIMER_CARET: usize = 41;
+/// Encoding a large image takes a while, so quick successive edits are copied once.
+const COPY_DELAY_MS: u32 = 400;
+const CARET_BLINK_MS: u32 = 530;
+/// Font sizes offered by the text tool, in dp.
+const TEXT_SIZE_MIN: u32 = 8;
+const TEXT_SIZE_MAX: u32 = 96;
 /// `DWMWA_CAPTION_COLOR`: the standard caption takes the toolbar colour, as in the Snipping Tool.
 const DWMWA_CAPTION_COLOR: u32 = 35;
 const ZOOM_STEPS: [f32; 15] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -76,6 +88,12 @@ enum Cmd {
     Highlighter,
     Shapes,
     Eraser,
+    Text,
+    Steps,
+    Mosaic,
+    /// Colour and size of texts and numbered steps.
+    MarkColor,
+    TextBackground,
     Crop,
     TextActions,
     CopyAllText,
@@ -131,6 +149,19 @@ enum Tool {
     Highlighter,
     Shape,
     Eraser,
+    Text,
+    Step,
+    Mosaic,
+}
+
+/// Where a colour picked from the image goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickFor {
+    Pen,
+    Highlighter,
+    Outline,
+    Fill,
+    Mark,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +203,37 @@ struct LiveShape {
     shown: Rect,
 }
 
+/// Area being dragged with the pixelate tool, and what its preview occupies.
+struct LiveMosaic {
+    a: (f32, f32),
+    b: (f32, f32),
+    shown: Rect,
+}
+
+impl LiveMosaic {
+    fn rect(&self, limit: Rect) -> Rect {
+        Rect::from_ltrb(
+            self.a.0.min(self.b.0).floor() as i32,
+            self.a.1.min(self.b.1).floor() as i32,
+            self.a.0.max(self.b.0).ceil() as i32,
+            self.a.1.max(self.b.1).ceil() as i32,
+        )
+        .intersect(&limit)
+    }
+}
+
+/// Preferences of the text and numbered step tools (shared by every editor window for the
+/// session).
+#[derive(Clone, Copy, Debug)]
+struct MarkPrefs {
+    color: Color,
+    /// Font size, in dp at 100 % zoom.
+    text_size: u32,
+    background: bool,
+    /// Diameter of the step circles, in dp at 100 % zoom.
+    step_size: u32,
+}
+
 /// Shape tool preferences (shared by every editor window for the session).
 #[derive(Clone, Copy, Debug)]
 struct ShapePrefs {
@@ -185,6 +247,17 @@ thread_local! {
     static SHAPE_PREFS: Cell<ShapePrefs> = const {
         Cell::new(ShapePrefs { kind: ShapeKind::Rect, color: Color::hex(0xE81224), fill: None, size: 4 })
     };
+    static MARK_PREFS: Cell<MarkPrefs> = const {
+        Cell::new(MarkPrefs { color: Color::hex(0xE81224), text_size: 20, background: false, step_size: 28 })
+    };
+}
+
+fn mark_prefs() -> MarkPrefs {
+    MARK_PREFS.with(|p| p.get())
+}
+
+fn set_mark_prefs(p: MarkPrefs) {
+    MARK_PREFS.with(|c| c.set(p));
 }
 
 fn shape_prefs() -> ShapePrefs {
@@ -214,6 +287,7 @@ enum Drag {
     None,
     Ink,
     Shape,
+    Mosaic,
     Select,
     Erase,
     Crop(CropDrag),
@@ -237,11 +311,20 @@ pub struct Editor {
     tool: Tool,
     live: Option<Live>,
     live_shape: Option<LiveShape>,
+    live_mosaic: Option<LiveMosaic>,
+    /// Text being typed on the canvas.
+    typing: Option<TextEdit>,
+    caret_on: bool,
+    /// The next click on the image picks a colour.
+    picking: Option<PickFor>,
+    /// The automatic copy of the last change is still to be made.
+    copy_pending: bool,
     drag: Drag,
     text_mode: bool,
     ocr: OcrState,
     ocr_job: u64,
-    ocr_size: (u32, u32),
+    /// Base image the recognition result belongs to ([`Document::base_version`]).
+    ocr_base: u64,
     /// Word selection as (anchor, focus) indices into the OCR words.
     sel: Option<(usize, usize)>,
     flash: Option<String>,
@@ -298,11 +381,16 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         tool: Tool::None,
         live: None,
         live_shape: None,
+        live_mosaic: None,
+        typing: None,
+        caret_on: false,
+        picking: None,
+        copy_pending: false,
         drag: Drag::None,
         text_mode: false,
         ocr: OcrState::Idle,
         ocr_job: 0,
-        ocr_size: (0, 0),
+        ocr_base: 0,
         sel: None,
         flash: None,
         crop: None,
@@ -396,6 +484,17 @@ fn with_editor<R>(hwnd: HWND, f: impl FnOnce(&mut Editor) -> R) -> Option<R> {
     }
 }
 
+/// Runs `f` on the recording shown in an editor window, if there is one. For work deferred by
+/// the video editor (its menus), which must run outside the window procedure.
+pub(crate) fn with_video<R>(hwnd: HWND, f: impl FnOnce(&mut VideoView) -> R) -> Option<R> {
+    with_editor(hwnd, |e| e.vid.as_mut().map(f)).flatten()
+}
+
+/// Shows a short message over the canvas of an editor window.
+pub(crate) fn flash_message(hwnd: HWND, msg: String) {
+    with_editor(hwnd, |e| e.flash(hwnd, msg));
+}
+
 /// `clamp` that never panics (an inverted range resolves to `lo`).
 fn clampi(v: i32, lo: i32, hi: i32) -> i32 {
     v.min(hi).max(lo)
@@ -403,6 +502,10 @@ fn clampi(v: i32, lo: i32, hi: i32) -> i32 {
 
 fn ctrl() -> bool {
     unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
+}
+
+fn alt() -> bool {
+    unsafe { GetKeyState(VK_MENU as i32) < 0 }
 }
 
 fn shift() -> bool {
@@ -433,6 +536,27 @@ fn display_flatten(px: &mut [u32], width: u32, r: Rect) {
             }
         }
     }
+}
+
+/// Shows `item` over `base` (the image without it) in the display surface, replacing the preview
+/// that covered `shown`. Returns the area of the new preview and the area that changed.
+fn paint_preview(comp: &mut BackBuffer, limit: Rect, base: &[u32], item: Option<&Mark>, shown: Rect) -> (Rect, Rect) {
+    let now = item.map(|i| i.bounds().intersect(&limit)).unwrap_or_default();
+    let dirty = shown.union(&now).intersect(&limit);
+    let px = comp.pixels();
+    if px.len() != base.len() || dirty.is_empty() {
+        return (now, Rect::default());
+    }
+    let w = limit.w as usize;
+    for y in dirty.y as usize..dirty.bottom() as usize {
+        let (a, b) = (y * w + dirty.x as usize, y * w + dirty.right() as usize);
+        px[a..b].copy_from_slice(&base[a..b]);
+    }
+    if let Some(it) = item {
+        paint_item(px, limit.w as u32, limit, it);
+    }
+    display_flatten(px, limit.w as u32, dirty);
+    (now, dirty)
 }
 
 fn mode_icon(m: SnipMode) -> Icon {
@@ -482,10 +606,15 @@ fn tip_text(cmd: Cmd) -> String {
         Cmd::CaptureVideo => (strings::s().capture_video, ""),
         Cmd::Mode => (s.snip_mode, ""),
         Cmd::Delay => (s.delay, ""),
-        Cmd::Pen => (s.pen, ""),
-        Cmd::Highlighter => (s.highlighter, ""),
-        Cmd::Shapes => (strings::s().shapes, ""),
-        Cmd::Eraser => (s.eraser, ""),
+        Cmd::Pen => (s.pen, "P"),
+        Cmd::Highlighter => (s.highlighter, "H"),
+        Cmd::Shapes => (strings::s().shapes, "S"),
+        Cmd::Eraser => (s.eraser, "E"),
+        Cmd::Text => (strings::s().text_tool, "T"),
+        Cmd::Steps => (strings::s().step_tool, "N"),
+        Cmd::Mosaic => (strings::s().mosaic_tool, "B"),
+        Cmd::MarkColor => (strings::s().color, ""),
+        Cmd::TextBackground => (strings::s().text_background, ""),
         Cmd::Crop => (s.crop, ""),
         Cmd::TextActions => (strings::s().text_actions, ""),
         Cmd::CopyAllText => (strings::s().copy_all_text, ""),
@@ -564,10 +693,15 @@ impl Editor {
     // --- Document ------------------------------------------------------------------------------
 
     fn load(&mut self, hwnd: HWND, img: Image, path: Option<PathBuf>) {
-        // Edits of the snip being replaced go back to its file first.
+        // Edits of the snip being replaced go back to its file first. A copy still pending is
+        // dropped: the clipboard may already hold the new snip.
+        self.finish_typing(hwnd);
+        self.cancel_copy(hwnd);
         self.save_edits();
         self.page = None;
         self.vid = None;
+        self.picking = None;
+        self.live_mosaic = None;
         self.doc = Some(Document::new(img));
         self.path = path;
         self.crop = None;
@@ -589,7 +723,11 @@ impl Editor {
 
     /// Shows a screen recording in the player.
     fn load_video(&mut self, hwnd: HWND, path: PathBuf) {
+        self.finish_typing(hwnd);
+        self.cancel_copy(hwnd);
         self.save_edits();
+        self.picking = None;
+        self.live_mosaic = None;
         self.page = None;
         self.doc = None;
         self.crop = None;
@@ -624,19 +762,28 @@ impl Editor {
         }
     }
 
-    /// Copies the committed document into the display surface.
+    /// Brings the display surface up to date with the committed document (only the area that
+    /// changed).
     fn sync_comp(&mut self) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = self.doc.as_mut() else { return };
         let (w, h) = (doc.width() as i32, doc.height() as i32);
+        let resized = self.comp.size() != (w, h);
         self.comp.ensure(w, h);
+        let changed = doc.take_dirty();
+        let area = if resized { doc.rect() } else { changed };
         let px = self.comp.pixels();
-        if px.len() == doc.committed.len() {
-            px.copy_from_slice(&doc.committed);
-            display_flatten(px, w as u32, Rect::new(0, 0, w, h));
+        if px.len() != doc.committed.len() || area.is_empty() {
+            return;
         }
+        for y in area.y as usize..area.bottom() as usize {
+            let row = y * w as usize;
+            let (a, b) = (row + area.x as usize, row + area.right() as usize);
+            px[a..b].copy_from_slice(&doc.committed[a..b]);
+        }
+        display_flatten(px, w as u32, area);
     }
 
-    /// After any document change: refresh, and auto-copy when enabled.
+    /// After any document change: refresh, and auto-copy (a moment later) when enabled.
     fn changed(&mut self, hwnd: HWND) {
         self.sync_comp();
         if self.text_mode {
@@ -644,6 +791,26 @@ impl Editor {
         }
         invalidate(hwnd);
         if settings::current().auto_copy {
+            self.copy_pending = true;
+            unsafe {
+                SetTimer(hwnd, TIMER_COPY, COPY_DELAY_MS, None);
+            }
+        }
+    }
+
+    /// Forgets the pending automatic copy (something newer goes to the clipboard).
+    fn cancel_copy(&mut self, hwnd: HWND) {
+        if std::mem::take(&mut self.copy_pending) {
+            unsafe {
+                KillTimer(hwnd, TIMER_COPY);
+            }
+        }
+    }
+
+    /// Makes the pending automatic copy now, so the clipboard is right when the user leaves.
+    fn flush_copy(&mut self, hwnd: HWND) {
+        if self.copy_pending {
+            self.cancel_copy(hwnd);
             if let Some(doc) = &self.doc {
                 clipboard::copy_image(hwnd, &doc.flatten());
             }
@@ -772,7 +939,7 @@ impl Editor {
             }
             return;
         }
-        // Centre: pen, highlighter, eraser, shapes | crop, text actions | undo, redo.
+        // Centre: pen, highlighter, eraser, shapes, text, steps, pixelate | crop, text actions | undo, redo.
         // `None` entries are separators.
         let center: Vec<Option<(Cmd, Kind)>> = if self.crop.is_some() {
             vec![Some((Cmd::CropApply, Kind::Icon)), Some((Cmd::CropCancel, Kind::Icon))]
@@ -782,6 +949,9 @@ impl Editor {
                 Some((Cmd::Highlighter, Kind::Tool)),
                 Some((Cmd::Eraser, Kind::Tool)),
                 Some((Cmd::Shapes, Kind::Tool)),
+                Some((Cmd::Text, Kind::Tool)),
+                Some((Cmd::Steps, Kind::Tool)),
+                Some((Cmd::Mosaic, Kind::Tool)),
                 None,
                 Some((Cmd::Crop, Kind::Icon)),
                 Some((Cmd::TextActions, Kind::Icon)),
@@ -817,7 +987,8 @@ impl Editor {
     }
 
     /// Floating sub-toolbar under the toolbar: the shape picker | fill | outline while the shape
-    /// tool is active, or "copy all text" + "redact" while text actions are on.
+    /// tool is active, colour and background for the text tool, or "copy all text" + "redact" while
+    /// text actions are on.
     fn layout_subbar(&mut self) {
         self.subbar = None;
         if self.doc.is_none() || self.crop.is_some() {
@@ -825,8 +996,32 @@ impl Editor {
         }
         if self.tool == Tool::Shape {
             self.layout_shapes_bar();
+        } else if matches!(self.tool, Tool::Text | Tool::Step) {
+            self.layout_marks_bar();
         } else if self.text_mode {
             self.layout_text_bar();
+        }
+    }
+
+    /// Colour (and size) of texts and numbered steps, plus the background switch of texts.
+    fn layout_marks_bar(&mut self) {
+        let text = self.tool == Tool::Text;
+        let Some(anchor) = self.item(if text { Cmd::Text } else { Cmd::Steps }) else { return };
+        let d = self.dpi;
+        let (pb, gap, pad) = (dp(32.0, d), dp(4.0, d), dp(6.0, d));
+        let es = strings::s();
+        let fs = dp(14.0, d);
+        let color_w = dp(32.0, d) + self.text.measure(es.color, fs, NORMAL).0 + dp(26.0, d);
+        let back_w = dp(32.0, d) + self.text.measure(es.text_background, fs, NORMAL).0 + dp(12.0, d);
+        let total = pad + color_w + if text { gap + back_w } else { 0 } + pad;
+        let x = clampi(anchor.rect.x + anchor.rect.w / 2 - total / 2, dp(8.0, d), self.size.0 - total - dp(8.0, d));
+        let y = self.toolbar_h + dp(6.0, d);
+        self.subbar = Some(Rect::new(x, y, total, pb + 2 * pad));
+        let bx = x + pad;
+        self.items.push(Item { cmd: Cmd::MarkColor, rect: Rect::new(bx, y + pad, color_w, pb), kind: Kind::Dropdown });
+        if text {
+            let rect = Rect::new(bx + color_w + gap, y + pad, back_w, pb);
+            self.items.push(Item { cmd: Cmd::TextBackground, rect, kind: Kind::Labeled });
         }
     }
 
@@ -911,6 +1106,10 @@ impl Editor {
             Cmd::Highlighter => self.tool == Tool::Highlighter,
             Cmd::Shapes => self.tool == Tool::Shape,
             Cmd::Eraser => self.tool == Tool::Eraser,
+            Cmd::Text => self.tool == Tool::Text,
+            Cmd::Steps => self.tool == Tool::Step,
+            Cmd::Mosaic => self.tool == Tool::Mosaic,
+            Cmd::TextBackground => mark_prefs().background,
             Cmd::TextActions => self.text_mode,
             Cmd::ShapePick(k) => shape_prefs().kind == k,
             Cmd::CaptureSnip => !self.video,
@@ -1121,13 +1320,77 @@ impl Editor {
         if let Some(p) = self.protractor {
             p.draw(c, &mut self.text, &pal, d);
         }
+        if self.crop.is_none() {
+            self.draw_typing(c);
+        }
         self.draw_banner(c);
+        if self.picking.is_some() {
+            self.draw_pick(c);
+            return;
+        }
         if self.tool == Tool::Eraser && self.canvas_rect().contains(self.mouse.0, self.mouse.1) && self.crop.is_none() {
             let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
             let r = dpf(8.0, d);
             c.stroke_circle(mx, my, r + 1.0, 1.0, Color::argb(0xA0, 0, 0, 0));
             c.stroke_circle(mx, my, r, 1.0, Color::WHITE);
         }
+    }
+
+    /// Frame and caret of the text being typed (the text itself is in the display surface).
+    fn draw_typing(&mut self, c: &mut Canvas) {
+        let Some(te) = &self.typing else { return };
+        let frame = te.frame(&mut self.text);
+        let (cx, cy, ch) = te.caret_box(&mut self.text);
+        // Over its own background the caret takes the text colour, which contrasts with it.
+        let ink = te.color;
+        let halo = contrast(ink);
+        let f = self.img_to_client(frame);
+        let (x, y, w, h) = (f.x as f32, f.y as f32, f.w as f32, f.h as f32);
+        let rad = dpf(3.0, self.dpi);
+        c.stroke_round_rect(x - 1.0, y - 1.0, w + 2.0, h + 2.0, rad, 1.0, Color::argb(0x90, 0xFF, 0xFF, 0xFF));
+        c.stroke_round_rect(x, y, w, h, rad, 1.0, self.pal.accent);
+        if self.caret_on {
+            let r = self.img_to_client(Rect::new(cx, cy, 0, ch));
+            let t = dp(2.0, self.dpi).max(1);
+            c.fill_rect(Rect::new(r.x - 1, r.y, t + 2, r.h), halo.with_alpha(0xB0));
+            c.fill_rect(Rect::new(r.x, r.y, t, r.h), ink);
+        }
+    }
+
+    /// Image colour under a client point, as displayed.
+    fn color_at(&self, x: i32, y: i32) -> Option<Color> {
+        let doc = self.doc.as_ref()?;
+        let (ix, iy) = self.to_img(x as f32, y as f32);
+        let (ix, iy) = (ix.floor() as i32, iy.floor() as i32);
+        if !doc.rect().contains(ix, iy) {
+            return None;
+        }
+        let p = doc.committed[iy as usize * doc.width() as usize + ix as usize];
+        Some(Color(over(0xFFFF_FFFF, p) | 0xFF00_0000))
+    }
+
+    /// Area of the colour sample next to the pointer.
+    fn pick_box(&self, x: i32, y: i32) -> Rect {
+        let d = self.dpi;
+        Rect::new(x + dp(14.0, d), y + dp(14.0, d), dp(104.0, d), dp(32.0, d))
+    }
+
+    /// Sample of the colour under the pointer while picking one.
+    fn draw_pick(&mut self, c: &mut Canvas) {
+        let (mx, my) = self.mouse;
+        let Some(col) = self.color_at(mx, my) else { return };
+        let d = self.dpi;
+        let pal = self.pal;
+        let r = self.pick_box(mx, my);
+        let (x, y, w, h, rad) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32, dpf(6.0, d));
+        c.fill_round_rect(x, y, w, h, rad, pal.flyout);
+        c.stroke_round_rect(x, y, w, h, rad, 1.0, pal.flyout_border);
+        let (cx, cy, cr) = (x + dpf(17.0, d), y + h / 2.0, dpf(9.0, d));
+        c.fill_circle(cx, cy, cr, col);
+        c.stroke_circle(cx, cy, cr, 1.0, pal.control_border);
+        let hex = format!("#{:06X}", col.0 & 0x00FF_FFFF);
+        let tr = Rect::from_ltrb(r.x + dp(34.0, d), r.y, r.right(), r.bottom());
+        self.text.draw(c, &hex, tr, dp(12.0, d), NORMAL, pal.text, Align::Left);
     }
 
     /// Recognized words: the image is dimmed slightly and every word gets a soft highlight;
@@ -1144,7 +1407,7 @@ impl Editor {
         let pad = dpf(2.0, self.dpi);
         let rad = dpf(2.0, self.dpi);
         let accent = self.pal.accent;
-        let hidden = self.doc.as_ref().map(|d| d.redactions()).unwrap_or_default();
+        let hidden = self.doc.as_ref().map(|d| d.hidden_areas()).unwrap_or_default();
         for (i, w) in t.words.iter().enumerate() {
             let r = w.rect;
             if covered(&r, &hidden) {
@@ -1178,6 +1441,7 @@ impl Editor {
 
     fn draw_banner(&mut self, c: &mut Canvas) {
         let msg = match (&self.flash, self.banner_text()) {
+            _ if self.picking.is_some() => strings::s().pick_hint.to_string(),
             (Some(f), _) => f.clone(),
             (None, Some(b)) => b.to_string(),
             (None, None) => return,
@@ -1321,12 +1585,15 @@ impl Editor {
                         button_bg(c, r, &pal, hover, pressed, false, rad);
                     }
                     // A selected tool with options shows a chevron under its glyph.
-                    let opts = sel && it.cmd != Cmd::Shapes;
+                    let opts = sel && matches!(it.cmd, Cmd::Pen | Cmd::Highlighter | Cmd::Eraser);
                     let gr = if opts { r.offset(0, -dp(3.0, d)) } else { r };
                     match it.cmd {
                         Cmd::Pen => tinted_tool(c, gr, dpf(16.0, d), true, settings.pen_color, fg),
                         Cmd::Highlighter => tinted_tool(c, gr, dpf(16.0, d), false, settings.highlighter_color, fg),
                         Cmd::Eraser => icons::draw_centered(c, Icon::Eraser, gr, dpf(16.0, d), fg),
+                        Cmd::Text => glyphs::draw_centered(c, Glyph::Text, gr, dpf(16.0, d), fg),
+                        Cmd::Steps => glyphs::draw_centered(c, Glyph::Step, gr, dpf(16.0, d), fg),
+                        Cmd::Mosaic => glyphs::draw_centered(c, Glyph::Mosaic, gr, dpf(16.0, d), fg),
                         _ => glyphs::draw_centered(c, Glyph::Shapes, gr, dpf(16.0, d), fg),
                     }
                     if opts {
@@ -1349,7 +1616,11 @@ impl Editor {
                     let prefs = shape_prefs();
                     let (cx, cy) = (x + dpf(16.0, d), y + h / 2.0);
                     let cr = dpf(7.0, d);
-                    let label = if it.cmd == Cmd::ShapeFill {
+                    let label = if it.cmd == Cmd::MarkColor {
+                        c.fill_circle(cx, cy, cr, mark_prefs().color);
+                        c.stroke_circle(cx, cy, cr, 1.0, pal.control_border);
+                        strings::s().color
+                    } else if it.cmd == Cmd::ShapeFill {
                         match prefs.fill {
                             Some(col) => {
                                 c.fill_circle(cx, cy, cr, col);
@@ -1372,12 +1643,12 @@ impl Editor {
                     icons::draw_centered(c, Icon::ChevronDown, chev, dpf(10.0, d), pal.text_secondary);
                 }
                 Kind::Labeled => {
-                    button_bg(c, r, &pal, hover, pressed, false, rad);
+                    button_bg(c, r, &pal, hover, pressed, self.selected(it.cmd), rad);
                     let es = strings::s();
-                    let (g, label) = if it.cmd == Cmd::Redact {
-                        (Glyph::Redact, es.redact)
-                    } else {
-                        (Glyph::CopyText, es.copy_all_text)
+                    let (g, label) = match it.cmd {
+                        Cmd::Redact => (Glyph::Redact, es.redact),
+                        Cmd::TextBackground => (Glyph::TextBox, es.text_background),
+                        _ => (Glyph::CopyText, es.copy_all_text),
                     };
                     let ir = Rect::new(r.x + dp(8.0, d), r.y, dp(16.0, d), r.h);
                     glyphs::draw_centered(c, g, ir, dpf(16.0, d), fg);
@@ -1589,37 +1860,277 @@ impl Editor {
     fn refresh_shape_preview(&mut self) -> Option<Rect> {
         let doc = self.doc.as_ref()?;
         let ls = self.live_shape.as_mut()?;
-        let limit = doc.rect();
-        let layers = if ls.shape.is_degenerate() { Vec::new() } else { ls.shape.layers(limit) };
-        let now = layers.iter().fold(Rect::default(), |acc, l| acc.union(&l.0.rect));
-        let dirty = ls.shown.union(&now).intersect(&limit);
+        let item = (!ls.shape.is_degenerate()).then(|| Mark::Shape(ls.shape.clone()));
+        let (now, dirty) = paint_preview(&mut self.comp, doc.rect(), &doc.committed, item.as_ref(), ls.shown);
         ls.shown = now;
-        let w = doc.width();
-        let px = self.comp.pixels();
-        if px.len() != doc.committed.len() || dirty.is_empty() {
-            return None;
-        }
-        for y in dirty.y..dirty.bottom() {
-            let a = (y as u32 * w) as usize + dirty.x as usize;
-            px[a..a + dirty.w as usize].copy_from_slice(&doc.committed[a..a + dirty.w as usize]);
-        }
-        blend_layers(px, w, &layers);
-        display_flatten(px, w, dirty);
-        Some(dirty)
+        (!dirty.is_empty()).then_some(dirty)
     }
 
     fn end_shape(&mut self, hwnd: HWND) {
         let Some(ls) = self.live_shape.take() else { return };
-        match self.doc.as_mut() {
-            Some(doc) if !ls.shape.is_degenerate() => {
-                doc.edit(Edit::Push(Mark::Shape(ls.shape)));
+        let Some(doc) = self.doc.as_mut() else { return };
+        doc.touch(ls.shown);
+        if ls.shape.is_degenerate() {
+            self.sync_comp();
+            invalidate(hwnd);
+        } else {
+            doc.edit(Edit::Push(Mark::Shape(ls.shape)));
+            self.changed(hwnd);
+        }
+    }
+
+    // --- Pixelate -----------------------------------------------------------------------------
+
+    fn begin_mosaic(&mut self, x: i32, y: i32) {
+        if self.doc.is_some() {
+            let a = self.to_img(x as f32, y as f32);
+            self.live_mosaic = Some(LiveMosaic { a, b: a, shown: Rect::default() });
+            self.drag = Drag::Mosaic;
+        }
+    }
+
+    fn move_mosaic(&mut self, hwnd: HWND, x: i32, y: i32) {
+        let b = self.to_img(x as f32, y as f32);
+        let (Some(doc), Some(lm)) = (self.doc.as_ref(), self.live_mosaic.as_mut()) else { return };
+        lm.b = if shift() { constrain(ShapeKind::Rect, lm.a, b) } else { b };
+        let area = lm.rect(doc.rect());
+        let item = (!area.is_empty()).then_some(Mark::Mosaic(area));
+        let (now, dirty) = paint_preview(&mut self.comp, doc.rect(), &doc.committed, item.as_ref(), lm.shown);
+        lm.shown = now;
+        invalidate_rect(hwnd, self.img_to_client(dirty).inflate(2));
+    }
+
+    fn end_mosaic(&mut self, hwnd: HWND) {
+        let (Some(lm), Some(doc)) = (self.live_mosaic.take(), self.doc.as_mut()) else { return };
+        doc.touch(lm.shown);
+        let area = lm.rect(doc.rect());
+        if area.w < 4 || area.h < 4 {
+            self.sync_comp();
+            invalidate(hwnd);
+        } else {
+            doc.edit(Edit::Push(Mark::Mosaic(area)));
+            self.changed(hwnd);
+        }
+    }
+
+    // --- Numbered steps -----------------------------------------------------------------------
+
+    fn add_step(&mut self, hwnd: HWND, x: i32, y: i32) {
+        let center = self.to_img(x as f32, y as f32);
+        let prefs = mark_prefs();
+        let radius = (dpf(prefs.step_size as f32, self.dpi) / 2.0 / self.zoom).max(4.0);
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !doc.rect().contains(center.0.floor() as i32, center.1.floor() as i32) {
+            return;
+        }
+        let step = Step::new(&mut self.text, doc.next_step(), prefs.color, center, radius);
+        doc.edit(Edit::Push(Mark::Step(step)));
+        self.changed(hwnd);
+    }
+
+    // --- Text ---------------------------------------------------------------------------------
+
+    /// Font size, in image pixels, of the size chosen in the flyout.
+    fn text_px(&self) -> i32 {
+        ((dpf(mark_prefs().text_size as f32, self.dpi) / self.zoom).round() as i32).clamp(6, 1000)
+    }
+
+    /// A click with the text tool: places the caret, finishes the text being typed, edits an
+    /// existing text again or starts a new one.
+    fn text_click(&mut self, hwnd: HWND, x: i32, y: i32) {
+        let (ix, iy) = self.to_img(x as f32, y as f32);
+        let (px, py) = (ix.floor() as i32, iy.floor() as i32);
+        if let Some(te) = self.typing.as_mut() {
+            if te.frame(&mut self.text).contains(px, py) {
+                te.click(&mut self.text, ix, iy);
+                self.show_caret(hwnd);
+            } else {
+                self.finish_typing(hwnd);
+            }
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        if !doc.rect().contains(px, py) {
+            return;
+        }
+        let te = match doc.text_at(ix, iy) {
+            Some((i, m)) => {
+                // The toolbar follows the text being edited.
+                let dp_size = m.size as f32 * self.zoom * 96.0 / self.dpi as f32;
+                set_mark_prefs(MarkPrefs {
+                    color: m.color,
+                    background: m.background,
+                    text_size: (dp_size.round() as u32).clamp(TEXT_SIZE_MIN, TEXT_SIZE_MAX),
+                    ..mark_prefs()
+                });
+                let mut te = TextEdit::again(&m, i, doc.without(i));
+                te.click(&mut self.text, ix, iy);
+                te
+            }
+            None => {
+                let p = mark_prefs();
+                let size = self.text_px();
+                TextEdit::at_click(&mut self.text, p.color, p.background, size, ix, iy)
+            }
+        };
+        self.typing = Some(te);
+        self.refresh_typing(hwnd);
+    }
+
+    /// Restarts the caret blink with the caret visible.
+    fn show_caret(&mut self, hwnd: HWND) {
+        self.caret_on = true;
+        unsafe {
+            SetTimer(hwnd, TIMER_CARET, CARET_BLINK_MS, None);
+        }
+        invalidate(hwnd);
+    }
+
+    /// Redraws the text being typed.
+    fn refresh_typing(&mut self, hwnd: HWND) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(te) = self.typing.as_mut() else { return };
+        let item = (!te.text.is_empty()).then(|| Mark::Text(te.mark(&mut self.text)));
+        let base: &[u32] = match &te.base {
+            Some(b) => b,
+            None => &doc.committed,
+        };
+        let (now, _) = paint_preview(&mut self.comp, doc.rect(), base, item.as_ref(), te.shown);
+        te.shown = now;
+        self.show_caret(hwnd);
+    }
+
+    /// Applies the colour, background and (when `resize`) size of the toolbar to the text being
+    /// typed.
+    fn restyle_typing(&mut self, hwnd: HWND, resize: bool) {
+        let p = mark_prefs();
+        let size = self.text_px();
+        if let Some(te) = self.typing.as_mut() {
+            te.color = p.color;
+            te.background = p.background;
+            if resize {
+                te.size = size;
+            }
+            self.refresh_typing(hwnd);
+        }
+        invalidate(hwnd);
+    }
+
+    /// Turns the text being typed into a mark of the document. Blank text leaves nothing (and
+    /// removes the text that was being edited again).
+    fn finish_typing(&mut self, hwnd: HWND) {
+        let Some(te) = self.typing.take() else { return };
+        unsafe {
+            KillTimer(hwnd, TIMER_CARET);
+        }
+        let mark = (!te.text.trim().is_empty()).then(|| Mark::Text(te.mark(&mut self.text)));
+        let Some(doc) = self.doc.as_mut() else { return };
+        // The preview may reach further than the final mark.
+        doc.touch(te.shown);
+        let edit = match (te.replaces, mark) {
+            (None, Some(m)) => Some(Edit::Push(m)),
+            (Some(i), Some(m)) if doc.items.get(i) != Some(&m) => Some(Edit::Replace(i, m)),
+            (Some(i), None) => Some(Edit::Remove(vec![i])),
+            _ => None,
+        };
+        match edit {
+            Some(e) => {
+                doc.edit(e);
                 self.changed(hwnd);
             }
-            _ => {
+            None => {
                 self.sync_comp();
                 invalidate(hwnd);
             }
         }
+    }
+
+    /// `WM_CHAR` while typing.
+    fn typed(&mut self, hwnd: HWND, unit: u16) {
+        if self.typing.as_mut().map(|te| te.insert_unit(unit)).unwrap_or(false) {
+            self.refresh_typing(hwnd);
+        }
+    }
+
+    /// Keys while a text is being typed. `None` lets the key take its usual path (commands such
+    /// as Ctrl+S act on the finished text).
+    fn typing_key(&mut self, hwnd: HWND, vk: u32) -> Option<bool> {
+        const BACK: u32 = VK_BACK as u32;
+        const DELETE: u32 = VK_DELETE as u32;
+        const LEFT: u32 = VK_LEFT as u32;
+        const RIGHT: u32 = VK_RIGHT as u32;
+        const UP: u32 = VK_UP as u32;
+        const DOWN: u32 = VK_DOWN as u32;
+        const HOME: u32 = VK_HOME as u32;
+        const END: u32 = VK_END as u32;
+        const RETURN: u32 = VK_RETURN as u32;
+        const ESCAPE: u32 = VK_ESCAPE as u32;
+        self.typing.as_ref()?;
+        // AltGr arrives as Ctrl+Alt and types characters: it is not a command.
+        if ctrl() && !alt() {
+            match vk {
+                0x56 => {
+                    let pasted = actions::clipboard_text(hwnd).unwrap_or_default();
+                    if self.typing.as_mut().map(|te| te.insert(&pasted)).unwrap_or(false) {
+                        self.refresh_typing(hwnd);
+                    }
+                    return Some(true);
+                }
+                // Zoom.
+                0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 | 0x31 | 0x61 => return None,
+                // New, open, save, copy, undo, redo, print, ruler, pin.
+                0x4E | 0x4F | 0x53 | 0x43 | 0x5A | 0x59 | 0x50 | 0x52 | 0x54 => {
+                    self.finish_typing(hwnd);
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if vk == ESCAPE {
+            self.finish_typing(hwnd);
+            return Some(true);
+        }
+        let te = self.typing.as_mut()?;
+        match vk {
+            BACK => te.backspace(),
+            DELETE => te.delete(),
+            LEFT => te.left(),
+            RIGHT => te.right(),
+            UP => te.vertical(&mut self.text, -1),
+            DOWN => te.vertical(&mut self.text, 1),
+            HOME => te.home(),
+            END => te.end(),
+            RETURN => {
+                te.insert("\n");
+            }
+            // Everything else comes back as characters.
+            _ => return Some(false),
+        }
+        self.refresh_typing(hwnd);
+        Some(true)
+    }
+
+    // --- Picking a colour from the image --------------------------------------------------------
+
+    fn start_picking(&mut self, hwnd: HWND, target: PickFor) {
+        self.picking = Some(target);
+        invalidate(hwnd);
+    }
+
+    fn finish_picking(&mut self, hwnd: HWND, target: PickFor, x: i32, y: i32) {
+        if let Some(c) = self.color_at(x, y) {
+            match target {
+                PickFor::Pen => settings::update(|s| s.pen_color = c),
+                PickFor::Highlighter => settings::update(|s| s.highlighter_color = c),
+                PickFor::Outline => set_shape_prefs(ShapePrefs { color: c, ..shape_prefs() }),
+                PickFor::Fill => set_shape_prefs(ShapePrefs { fill: Some(c), ..shape_prefs() }),
+                PickFor::Mark => {
+                    set_mark_prefs(MarkPrefs { color: c, ..mark_prefs() });
+                    self.restyle_typing(hwnd, false);
+                }
+            }
+        }
+        invalidate(hwnd);
     }
 
     // --- Text actions -------------------------------------------------------------------------
@@ -1634,17 +2145,17 @@ impl Editor {
     /// Starts recognition when the current image has no (or an outdated) result.
     fn ensure_ocr(&mut self, hwnd: HWND) {
         let Some(doc) = &self.doc else { return };
-        let size = (doc.width(), doc.height());
+        let base = doc.base_version();
         let needed = match self.ocr {
             OcrState::Idle | OcrState::Failed => true,
-            _ => self.ocr_size != size,
+            _ => self.ocr_base != base,
         };
         if !needed {
             return;
         }
         let img = doc.flatten();
         self.ocr_job = ocr::next_job();
-        self.ocr_size = size;
+        self.ocr_base = base;
         self.ocr = OcrState::Running;
         self.sel = None;
         ocr::spawn(hwnd, self.ocr_job, img);
@@ -1673,6 +2184,8 @@ impl Editor {
         self.text_mode = on;
         self.sel = None;
         if on {
+            self.finish_typing(hwnd);
+            self.picking = None;
             self.tool = Tool::None;
             self.ensure_ocr(hwnd);
         }
@@ -1707,7 +2220,7 @@ impl Editor {
             let (a, b) = self.sel?;
             ordered(a, b)
         };
-        let hidden = self.doc.as_ref().map(|d| d.redactions()).unwrap_or_default();
+        let hidden = self.doc.as_ref().map(|d| d.hidden_areas()).unwrap_or_default();
         let text = t.text_of(range, |w| covered(&w.rect, &hidden));
         if text.is_empty() {
             None
@@ -1716,9 +2229,31 @@ impl Editor {
         }
     }
 
+    /// The selected text (or all of it) as tab-separated columns; `None` when it is no table.
+    fn table_for_copy(&self) -> Option<String> {
+        let t = self.ocr_text()?;
+        let range = match self.sel {
+            Some((a, b)) if a != b => ordered(a, b),
+            _ => 0..=t.words.len().checked_sub(1)?,
+        };
+        let hidden = self.doc.as_ref().map(|d| d.hidden_areas()).unwrap_or_default();
+        t.table_of(range, |w| covered(&w.rect, &hidden))
+    }
+
+    fn copy_table(&mut self, hwnd: HWND) {
+        if let Some(text) = self.table_for_copy() {
+            self.cancel_copy(hwnd);
+            if clipboard::copy_text(hwnd, &text) {
+                self.flash(hwnd, strings::s().table_copied.to_string());
+            }
+        }
+    }
+
     fn copy_text(&mut self, hwnd: HWND, all: bool) {
         if let Some(text) = self.text_for_copy(all) {
-            if ocr::copy_text(hwnd, &text) {
+            // The image must not replace the text a moment later.
+            self.cancel_copy(hwnd);
+            if clipboard::copy_text(hwnd, &text) {
                 self.flash(hwnd, strings::s().text_copied.to_string());
             }
         }
@@ -1888,12 +2423,16 @@ impl Editor {
             return;
         }
         if let Some(v) = self.vid.as_mut() {
-            if self.page.is_none() && v.mouse_down(x, y) {
+            if self.page.is_none() && v.mouse_down(hwnd, x, y) {
                 invalidate(hwnd);
             }
             return;
         }
         if !self.canvas_rect().contains(x, y) || self.doc.is_none() {
+            return;
+        }
+        if let Some(target) = self.picking.take() {
+            self.finish_picking(hwnd, target, x, y);
             return;
         }
         let (fx, fy) = (x as f32, y as f32);
@@ -1937,6 +2476,9 @@ impl Editor {
         match self.tool {
             Tool::Pen | Tool::Highlighter => self.begin_ink(hwnd, x, y),
             Tool::Shape => self.begin_shape(x, y),
+            Tool::Text => self.text_click(hwnd, x, y),
+            Tool::Step => self.add_step(hwnd, x, y),
+            Tool::Mosaic => self.begin_mosaic(x, y),
             Tool::Eraser => {
                 self.drag = Drag::Erase;
                 self.erase_at(hwnd, x, y);
@@ -1969,6 +2511,10 @@ impl Editor {
             }
             Drag::Shape => {
                 self.move_shape(hwnd, x, y);
+                return;
+            }
+            Drag::Mosaic => {
+                self.move_mosaic(hwnd, x, y);
                 return;
             }
             Drag::Select => {
@@ -2028,6 +2574,10 @@ impl Editor {
         }
         let h = self.hit_item(x, y).map(|i| i.cmd).filter(|c| self.enabled(*c));
         self.set_hover(hwnd, h);
+        if self.picking.is_some() {
+            invalidate_rect(hwnd, self.pick_box(prev.0, prev.1).inflate(2));
+            invalidate_rect(hwnd, self.pick_box(x, y).inflate(2));
+        }
         if self.tool == Tool::Eraser {
             let r = dp(10.0, self.dpi);
             invalidate_rect(hwnd, Rect::new(prev.0 - r, prev.1 - r, 2 * r, 2 * r));
@@ -2038,7 +2588,7 @@ impl Editor {
     fn mouse_up(&mut self, hwnd: HWND, x: i32, y: i32) {
         unsafe { ReleaseCapture() };
         if let Some(v) = self.vid.as_mut() {
-            if v.mouse_up() {
+            if v.mouse_up(hwnd, x, y) {
                 invalidate(hwnd);
             }
         }
@@ -2052,6 +2602,7 @@ impl Editor {
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Ink => self.end_ink(hwnd),
             Drag::Shape => self.end_shape(hwnd),
+            Drag::Mosaic => self.end_mosaic(hwnd),
             Drag::Crop(_) | Drag::Guide(..) => invalidate(hwnd),
             _ => {}
         }
@@ -2064,8 +2615,26 @@ impl Editor {
             Drag::Select => return ibeam,
             _ => {}
         }
+        if let Some(v) = &self.vid {
+            if self.hit_item(x, y).is_some() {
+                return arrow;
+            }
+            return match v.cursor(x, y) {
+                VideoCursor::Arrow => arrow,
+                VideoCursor::Hand => self.hand,
+                VideoCursor::Cross => cross,
+                VideoCursor::Move => all,
+                VideoCursor::SizeWE => we,
+                VideoCursor::SizeNS => ns,
+                VideoCursor::SizeNWSE => nwse,
+                VideoCursor::SizeNESW => nesw,
+            };
+        }
         if !self.canvas_rect().contains(x, y) || self.doc.is_none() || self.hit_item(x, y).is_some() {
             return arrow;
+        }
+        if self.picking.is_some() {
+            return cross;
         }
         if self.crop.is_some() {
             return match self.crop_hit(x, y) {
@@ -2092,13 +2661,16 @@ impl Editor {
             };
         }
         match self.tool {
-            Tool::Pen | Tool::Highlighter | Tool::Shape | Tool::Eraser => cross,
+            Tool::Text => ibeam,
+            Tool::Pen | Tool::Highlighter | Tool::Shape | Tool::Eraser | Tool::Step | Tool::Mosaic => cross,
             Tool::None if self.can_pan() => all,
             Tool::None => arrow,
         }
     }
 
     fn select_tool(&mut self, hwnd: HWND, tool: Tool) {
+        self.finish_typing(hwnd);
+        self.picking = None;
         self.tool = tool;
         if tool != Tool::None {
             self.text_mode = false;
@@ -2109,6 +2681,8 @@ impl Editor {
     }
 
     fn enter_crop(&mut self, hwnd: HWND) {
+        self.finish_typing(hwnd);
+        self.picking = None;
         let Some(doc) = &self.doc else { return };
         self.crop = Some(doc.rect());
         self.tool = Tool::None;
@@ -2136,6 +2710,7 @@ impl Editor {
     }
 
     fn undo(&mut self, hwnd: HWND, redo: bool) {
+        self.finish_typing(hwnd);
         let Some(doc) = self.doc.as_mut() else { return };
         let size = (doc.width(), doc.height());
         let done = if redo { doc.redo() } else { doc.undo() };
@@ -2150,6 +2725,8 @@ impl Editor {
     }
 
     fn copy(&mut self, hwnd: HWND) {
+        self.finish_typing(hwnd);
+        self.cancel_copy(hwnd);
         if let Some(doc) = &self.doc {
             clipboard::copy_image(hwnd, &doc.flatten());
         }
@@ -2203,6 +2780,11 @@ impl Editor {
     }
 
     fn command(&mut self, hwnd: HWND, cmd: Cmd) {
+        self.picking = None;
+        // Every command but the text options works on the finished text.
+        if !matches!(cmd, Cmd::MarkColor | Cmd::TextBackground) {
+            self.finish_typing(hwnd);
+        }
         match cmd {
             Cmd::New => {
                 let cb = crate::callbacks();
@@ -2238,9 +2820,26 @@ impl Editor {
                     self.select_tool(hwnd, Tool::Eraser);
                 }
             }
-            Cmd::Shapes => {
-                let tool = if self.tool == Tool::Shape { Tool::None } else { Tool::Shape };
-                self.select_tool(hwnd, tool);
+            Cmd::Shapes | Cmd::Text | Cmd::Steps | Cmd::Mosaic => {
+                let tool = match cmd {
+                    Cmd::Text => Tool::Text,
+                    Cmd::Steps => Tool::Step,
+                    Cmd::Mosaic => Tool::Mosaic,
+                    _ => Tool::Shape,
+                };
+                self.select_tool(hwnd, if self.tool == tool { Tool::None } else { tool });
+            }
+            Cmd::MarkColor => {
+                if !popup_recently_closed() {
+                    let tool = self.tool;
+                    let anchor = self.item(cmd).map(|i| self.screen_rect(hwnd, i.rect)).unwrap_or_default();
+                    defer(move || ink_flyout(hwnd, tool, anchor));
+                }
+            }
+            Cmd::TextBackground => {
+                let p = mark_prefs();
+                set_mark_prefs(MarkPrefs { background: !p.background, ..p });
+                self.restyle_typing(hwnd, false);
             }
             Cmd::ShapePick(k) => {
                 set_shape_prefs(ShapePrefs { kind: k, ..shape_prefs() });
@@ -2292,9 +2891,10 @@ impl Editor {
                 save_as(hwnd);
             }),
             Cmd::Share if self.vid.is_some() => {
-                if let Some(p) = self.vid.as_ref().map(|v| v.path.clone()) {
-                    defer(move || crate::share::share_file(hwnd, &p));
+                if let Some(v) = self.vid.as_mut() {
+                    v.hand_over(hwnd, false);
                 }
+                invalidate(hwnd);
             }
             Cmd::Share => defer(move || share(hwnd)),
             Cmd::Mode | Cmd::Delay | Cmd::Zoom | Cmd::More => {
@@ -2316,6 +2916,21 @@ impl Editor {
             }
             return false;
         }
+        // The video editor sees every key first (Esc leaves its own modes, Ctrl+Z undoes a cut).
+        if let Some(v) = self.vid.as_mut() {
+            if v.key(hwnd, vk, c, shift()) {
+                self.tip = None;
+                invalidate(hwnd);
+                return true;
+            }
+        }
+        if vk == VK_ESCAPE as u32 && self.picking.take().is_some() {
+            invalidate(hwnd);
+            return true;
+        }
+        if let Some(done) = self.typing_key(hwnd, vk) {
+            return done;
+        }
         if vk == VK_ESCAPE as u32 {
             if self.crop.is_some() {
                 self.exit_crop(hwnd, false);
@@ -2334,11 +2949,7 @@ impl Editor {
             self.exit_crop(hwnd, true);
             return true;
         }
-        if let Some(v) = self.vid.as_mut() {
-            if !c && v.key(vk) {
-                invalidate(hwnd);
-                return true;
-            }
+        if self.vid.is_some() {
             match vk {
                 0x43 if c => {
                     self.command(hwnd, Cmd::Copy);
@@ -2351,10 +2962,31 @@ impl Editor {
                 _ => {}
             }
         }
-        if !c {
-            return false;
-        }
         let has_doc = self.doc.is_some();
+        if !c {
+            // Single letters pick a tool.
+            let cmd = match vk {
+                0x50 => Cmd::Pen,
+                0x48 => Cmd::Highlighter,
+                0x45 => Cmd::Eraser,
+                0x53 => Cmd::Shapes,
+                0x54 => Cmd::Text,
+                0x4E => Cmd::Steps,
+                0x42 => Cmd::Mosaic,
+                _ => return false,
+            };
+            if !has_doc || self.crop.is_some() || !matches!(self.drag, Drag::None) {
+                return false;
+            }
+            // Pressing the key of the current tool again puts it away (its options stay a click
+            // on the toolbar).
+            if self.selected(cmd) {
+                self.select_tool(hwnd, Tool::None);
+            } else {
+                self.command(hwnd, cmd);
+            }
+            return true;
+        }
         match vk {
             0x4E => self.command(hwnd, Cmd::New),
             0x4F => defer(move || open_file(hwnd)),
@@ -2402,6 +3034,12 @@ impl Editor {
         unsafe { ScreenToClient(hwnd, &mut pt) };
         let notches = wheel_delta(wp) as f32 / 120.0;
         let (fx, fy) = (pt.x as f32, pt.y as f32);
+        if let Some(v) = self.vid.as_mut() {
+            if v.wheel(pt.x, pt.y, notches, ctrl()) {
+                invalidate(hwnd);
+            }
+            return;
+        }
         if self.doc.is_none() {
             return;
         }
@@ -2454,6 +3092,8 @@ impl Editor {
     // --- Settings page ----------------------------------------------------------------------
 
     fn show_settings(&mut self, hwnd: HWND) {
+        self.finish_typing(hwnd);
+        self.picking = None;
         if self.page.is_none() {
             if self.crop.is_some() {
                 self.exit_crop(hwnd, false);
@@ -2618,6 +3258,14 @@ impl WindowProc for Editor {
             WM_ACTIVATE => {
                 if (wp & 0xFFFF) != 0 {
                     crate::set_last(hwnd);
+                } else {
+                    // Menus and flyouts of Kirie itself can wait for the timer.
+                    let to = lp as HWND;
+                    let own =
+                        !to.is_null() && unsafe { GetWindowThreadProcessId(to, null_mut()) == GetCurrentThreadId() };
+                    if !own {
+                        self.flush_copy(hwnd);
+                    }
                 }
                 None
             }
@@ -2679,6 +3327,10 @@ impl WindowProc for Editor {
                     None
                 }
             }
+            WM_CHAR if self.typing.is_some() => {
+                self.typed(hwnd, wp as u16);
+                Some(0)
+            }
             WM_KEYUP => {
                 if wp as u32 == VK_SHIFT as u32 {
                     if let Drag::Shape = self.drag {
@@ -2686,6 +3338,13 @@ impl WindowProc for Editor {
                     }
                 }
                 None
+            }
+            WM_RBUTTONUP if self.vid.is_some() => {
+                if let Some(v) = self.vid.as_mut() {
+                    v.right_click(hwnd, x_lparam(lp), y_lparam(lp));
+                }
+                invalidate(hwnd);
+                Some(0)
             }
             WM_RBUTTONUP => {
                 self.text_context_menu(hwnd, x_lparam(lp), y_lparam(lp));
@@ -2695,6 +3354,19 @@ impl WindowProc for Editor {
                 unsafe { KillTimer(hwnd, TIMER_FLASH) };
                 self.flash = None;
                 invalidate(hwnd);
+                Some(0)
+            }
+            WM_TIMER if wp == TIMER_COPY => {
+                self.flush_copy(hwnd);
+                Some(0)
+            }
+            WM_TIMER if wp == TIMER_CARET => {
+                if self.typing.is_some() {
+                    self.caret_on = !self.caret_on;
+                    invalidate(hwnd);
+                } else {
+                    unsafe { KillTimer(hwnd, TIMER_CARET) };
+                }
                 Some(0)
             }
             WM_APP_OCR => {
@@ -2751,6 +3423,8 @@ impl WindowProc for Editor {
                 Some(0)
             }
             WM_CLOSE => {
+                self.finish_typing(hwnd);
+                self.flush_copy(hwnd);
                 if self.force_close {
                     return None;
                 }
@@ -2758,6 +3432,10 @@ impl WindowProc for Editor {
                 let dirty = self.doc.as_ref().map(|d| d.dirty()).unwrap_or(false) && !self.save_edits();
                 if dirty && settings::current().ask_save {
                     defer(move || confirm_close(hwnd));
+                    return Some(0);
+                }
+                if self.vid.as_ref().map(|v| v.dirty()).unwrap_or(false) && settings::current().ask_save {
+                    defer(move || confirm_close_video(hwnd));
                     return Some(0);
                 }
                 None
@@ -2775,16 +3453,8 @@ impl WindowProc for Editor {
 // --- Deferred actions (run outside the window procedure) ---------------------------------------
 
 fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
-    let Some((pal, dpi, has_doc, ruler, prot, zoom, video_path)) = with_editor(hwnd, |e| {
-        (
-            e.pal,
-            e.dpi,
-            e.doc.is_some(),
-            e.ruler.is_some(),
-            e.protractor.is_some(),
-            e.zoom,
-            e.vid.as_ref().map(|v| v.path.clone()),
-        )
+    let Some((pal, dpi, has_doc, ruler, prot, zoom, has_vid)) = with_editor(hwnd, |e| {
+        (e.pal, e.dpi, e.doc.is_some(), e.ruler.is_some(), e.protractor.is_some(), e.zoom, e.vid.is_some())
     }) else {
         return;
     };
@@ -2814,7 +3484,7 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
                 MenuItem::separator(),
                 MenuItem::new(4, s.open_file).icon(Icon::Folder).shortcut("Ctrl+O"),
                 MenuItem::new(5, es.open_screenshots).icon(Icon::Picture),
-                MenuItem::new(6, s.open_with).icon(Icon::OpenWith).enabled(has_doc || video_path.is_some()),
+                MenuItem::new(6, s.open_with).icon(Icon::OpenWith).enabled(has_doc || has_vid),
                 MenuItem::new(7, s.print).icon(Icon::Print).shortcut("Ctrl+P").enabled(has_doc),
                 MenuItem::new(9, crate::pin_label()).icon(Icon::Pin).shortcut("Ctrl+T").enabled(has_doc),
                 MenuItem::separator(),
@@ -2869,7 +3539,10 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
             4 => open_file(hwnd),
             5 => actions::open_folder(hwnd, &paths::screenshots_dir()),
             6 => {
-                if let Some(p) = video_path.or_else(|| with_editor(hwnd, |e| e.external_file()).flatten()) {
+                if has_vid {
+                    with_video(hwnd, |v| v.hand_over(hwnd, true));
+                    invalidate(hwnd);
+                } else if let Some(p) = with_editor(hwnd, |e| e.external_file()).flatten() {
                     actions::open_with(hwnd, &p);
                 }
             }
@@ -2884,19 +3557,31 @@ fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
     }
 }
 
-/// Colour + size flyout of the pen, the highlighter or the shape outline.
+/// Colour + size flyout of the pen, the highlighter, the shape outline, texts or numbered steps.
 fn ink_flyout(hwnd: HWND, tool: Tool, anchor: Rect) {
     let Some((pal, dpi)) = with_editor(hwnd, |e| (e.pal, e.dpi)) else { return };
     let s = settings::current();
     let prefs = shape_prefs();
+    let marks = mark_prefs();
     let fl = match tool {
         Tool::Highlighter => InkFlyout::new(&HIGHLIGHTER_COLORS, s.highlighter_color, s.highlighter_size, 4, 48),
         Tool::Shape => InkFlyout::new(&PEN_COLORS, prefs.color, prefs.size, 1, 24),
+        Tool::Text => {
+            InkFlyout::new(&PEN_COLORS, marks.color, marks.text_size, TEXT_SIZE_MIN, TEXT_SIZE_MAX).sample(Sample::Text)
+        }
+        Tool::Step => InkFlyout::new(&PEN_COLORS, marks.color, marks.step_size, 16, 72).sample(Sample::Step),
         _ => InkFlyout::new(&PEN_COLORS, s.pen_color, s.pen_size, 1, 24),
     };
     let fl = run_popup(hwnd, anchor, fl, pal, dpi);
     match tool {
         Tool::Shape => set_shape_prefs(ShapePrefs { color: fl.color.unwrap_or(prefs.color), size: fl.size, ..prefs }),
+        Tool::Text => {
+            set_mark_prefs(MarkPrefs { color: fl.color.unwrap_or(marks.color), text_size: fl.size, ..marks });
+            with_editor(hwnd, |e| e.restyle_typing(hwnd, fl.size != marks.text_size));
+        }
+        Tool::Step => {
+            set_mark_prefs(MarkPrefs { color: fl.color.unwrap_or(marks.color), step_size: fl.size, ..marks });
+        }
         Tool::Highlighter => settings::update(|s| {
             s.highlighter_color = fl.color.unwrap_or(s.highlighter_color);
             s.highlighter_size = fl.size;
@@ -2905,6 +3590,15 @@ fn ink_flyout(hwnd: HWND, tool: Tool, anchor: Rect) {
             s.pen_color = fl.color.unwrap_or(s.pen_color);
             s.pen_size = fl.size;
         }),
+    }
+    if fl.pick {
+        let target = match tool {
+            Tool::Highlighter => PickFor::Highlighter,
+            Tool::Shape => PickFor::Outline,
+            Tool::Text | Tool::Step => PickFor::Mark,
+            _ => PickFor::Pen,
+        };
+        with_editor(hwnd, |e| e.start_picking(hwnd, target));
     }
     invalidate(hwnd);
 }
@@ -2915,18 +3609,22 @@ fn fill_flyout(hwnd: HWND, anchor: Rect) {
     let prefs = shape_prefs();
     let fl = run_popup(hwnd, anchor, InkFlyout::fill(&PEN_COLORS, prefs.fill), pal, dpi);
     set_shape_prefs(ShapePrefs { fill: fl.color, ..prefs });
+    if fl.pick {
+        with_editor(hwnd, |e| e.start_picking(hwnd, PickFor::Fill));
+    }
     invalidate(hwnd);
 }
 
 /// Text actions menu: the full context menu (`full`) or only the redaction commands.
 fn text_menu(hwnd: HWND, anchor: Rect, full: bool) {
-    let Some((pal, dpi, has_text, has_sel, has_red)) = with_editor(hwnd, |e| {
+    let Some((pal, dpi, has_text, has_sel, has_red, has_table)) = with_editor(hwnd, |e| {
         (
             e.pal,
             e.dpi,
             e.ocr_text().map(|t| !t.is_empty()).unwrap_or(false),
             e.sel.is_some(),
             e.doc.as_ref().map(|d| !d.redactions().is_empty()).unwrap_or(false),
+            e.table_for_copy().is_some(),
         )
     }) else {
         return;
@@ -2937,8 +3635,9 @@ fn text_menu(hwnd: HWND, anchor: Rect, full: bool) {
         items.push(MenuItem::new(1, s.copy_text).icon(Icon::Copy).shortcut("Ctrl+C").enabled(has_sel));
         items.push(MenuItem::new(2, s.select_all_text).shortcut("Ctrl+A").enabled(has_text));
         items.push(MenuItem::new(3, s.copy_all_text).enabled(has_text));
-        items.push(MenuItem::separator());
     }
+    items.push(MenuItem::new(7, s.copy_table).enabled(has_table));
+    items.push(MenuItem::separator());
     items.push(MenuItem::new(4, s.redact_selection).enabled(has_sel));
     items.push(MenuItem::new(5, s.redact_auto).enabled(has_text));
     if !full {
@@ -2952,6 +3651,7 @@ fn text_menu(hwnd: HWND, anchor: Rect, full: bool) {
         3 => e.copy_text(hwnd, true),
         4 => e.redact_selection(hwnd),
         5 => e.redact_auto(hwnd),
+        7 => e.copy_table(hwnd),
         _ => e.remove_redactions(hwnd),
     });
 }
@@ -3071,6 +3771,19 @@ fn print(hwnd: HWND) {
 fn share(hwnd: HWND) {
     if let Some(p) = with_editor(hwnd, |e| e.external_file()).flatten() {
         crate::share::share_file(hwnd, &p);
+    }
+}
+
+/// Closing with edits that were never exported: the original file is safe, the edits are not.
+fn confirm_close_video(hwnd: HWND) {
+    let s = video::vs();
+    let text = wide(&format!("{}\n\n{}", s.unsaved_edits, s.discard_edits));
+    let title = wide("Kirie");
+    if unsafe { MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING) } == IDYES {
+        with_editor(hwnd, |e| e.force_close = true);
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
     }
 }
 

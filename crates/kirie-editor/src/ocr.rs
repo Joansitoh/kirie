@@ -5,6 +5,7 @@
 //! stores the outcome in a queue and posts [`WM_APP_OCR`] to the editor, which collects it with
 //! [`take`].
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -15,12 +16,10 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::System::Threading::Sleep;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use crate::textsel::{OcrText, RectF};
+use crate::ocr_prep;
+use crate::textsel::{self, Line, OcrText, RectF};
 
 pub const WM_APP_OCR: u32 = WM_APP + 22;
 
@@ -144,30 +143,28 @@ fn recognize(img: &Image) -> Outcome {
     out
 }
 
+/// The engine for the user's languages, or for the first installed one that has a recognizer.
 fn engine() -> windows::core::Result<Option<OcrEngine>> {
     if let Ok(e) = OcrEngine::TryCreateFromUserProfileLanguages() {
         return Ok(Some(e));
     }
-    let langs = OcrEngine::AvailableRecognizerLanguages()?;
-    if langs.Size()? == 0 {
-        return Ok(None);
-    }
-    let first: Language = langs.GetAt(0)?;
-    Ok(OcrEngine::TryCreateFromLanguage(&first).ok())
+    Ok(other_engines("")?.into_iter().next())
 }
 
-/// Scale factor applied to the image before recognition: small screenshots are enlarged (small
-/// UI text is recognized better), huge ones shrunk to the engine's limit.
-pub fn prep_scale(w: u32, h: u32, max_dim: u32) -> f32 {
-    let m = w.max(h).max(1) as f32;
-    let max_dim = max_dim.max(1) as f32;
-    if m > max_dim {
-        max_dim / m
-    } else if m * 2.0 <= max_dim.min(2400.0) {
-        2.0
-    } else {
-        1.0
+/// Engines for every installed language except `skip` (a BCP 47 tag).
+fn other_engines(skip: &str) -> windows::core::Result<Vec<OcrEngine>> {
+    let langs = OcrEngine::AvailableRecognizerLanguages()?;
+    let mut out = Vec::new();
+    for i in 0..langs.Size()? {
+        let lang: Language = langs.GetAt(i)?;
+        if lang.LanguageTag()?.to_string_lossy() == skip {
+            continue;
+        }
+        if let Ok(e) = OcrEngine::TryCreateFromLanguage(&lang) {
+            out.push(e);
+        }
     }
+    Ok(out)
 }
 
 fn run(img: &Image) -> Outcome {
@@ -179,96 +176,122 @@ fn try_run(img: &Image) -> windows::core::Result<Outcome> {
     if img.is_empty() {
         return Ok(Outcome::Text(OcrText::default()));
     }
-    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096);
-    let s = prep_scale(img.width, img.height, max_dim);
     let flat = img.flatten(Color::WHITE);
-    let src = if (s - 1.0).abs() > f32::EPSILON {
-        let tw = ((img.width as f32 * s).round() as u32).clamp(1, max_dim.max(1));
-        let th = ((img.height as f32 * s).round() as u32).clamp(1, max_dim.max(1));
-        flat.resize_box(tw, th)
+    let mut lines = read_all(&engine, &flat)?;
+    if lines.is_empty() {
+        // Nothing in the user's language: text in another script, perhaps.
+        let tag = engine.RecognizerLanguage()?.LanguageTag()?.to_string_lossy();
+        for other in other_engines(&tag)?.iter().take(4) {
+            lines = read_all(other, &flat)?;
+            if !lines.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(Outcome::Text(OcrText::from_lines(lines)))
+}
+
+/// Recognizes an opaque image: once as a whole, then again the parts that look like text but
+/// were skipped.
+fn read_all(engine: &OcrEngine, flat: &Image) -> windows::core::Result<Vec<Line>> {
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096);
+    let k = ocr_prep::prep_scale(flat.width, flat.height, max_dim);
+    let mut lines = read(engine, flat, k, max_dim)?;
+    let known: Vec<RectF> = lines.iter().flatten().map(|(_, r)| *r).collect();
+    for piece in ocr_prep::missed_text(flat, &known) {
+        let (part, (ox, oy)) = ocr_prep::cut_piece(flat, piece);
+        // What fails at one size often works at another.
+        for k in PIECE_SCALES {
+            let found = read(engine, &part, k, max_dim).unwrap_or_default();
+            let text: String = found.iter().flatten().map(|(t, _)| t.as_str()).collect();
+            if !ocr_prep::is_plausible(&text) {
+                continue;
+            }
+            for line in found {
+                let words = line
+                    .into_iter()
+                    .map(|(t, r)| (t, RectF::new(r.x + ox as f32, r.y + oy as f32, r.w, r.h)))
+                    // Neighbours that came along in the cut.
+                    .filter(|(_, r)| !known.iter().any(|q| q.contains(r.x + r.w / 2.0, r.y + r.h / 2.0, 0.0)))
+                    .collect();
+                textsel::insert_line(&mut lines, words);
+            }
+            break;
+        }
+    }
+    textsel::join_split_lines(&mut lines);
+    Ok(lines)
+}
+
+/// Enlargements tried on a skipped piece of text.
+const PIECE_SCALES: [f64; 2] = [3.0, 2.0];
+
+/// One engine pass over `img` enlarged `k` times; boxes come back in `img` pixels.
+fn read(engine: &OcrEngine, img: &Image, k: f64, max_dim: u32) -> windows::core::Result<Vec<Line>> {
+    let side = |v: u32| ((v as f64 * k).round() as u32).clamp(1, max_dim.max(1));
+    let (tw, th) = (side(img.width), side(img.height));
+    let scaled: Cow<Image> = if (tw, th) == (img.width, img.height) {
+        Cow::Borrowed(img)
     } else {
-        flat
+        Cow::Owned(ocr_prep::resize_smooth(img, tw, th))
     };
     // Kirie pixels are 0xAARRGGBB words, i.e. B, G, R, A bytes in memory: exactly `Bgra8`.
-    // The image is opaque after flattening, so premultiplied and straight alpha are identical.
-    let bytes: Vec<u8> = src.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+    // The image is opaque, so premultiplied and straight alpha are identical.
+    let bytes = unsafe { std::slice::from_raw_parts(scaled.pixels.as_ptr() as *const u8, scaled.pixels.len() * 4) };
     let writer = DataWriter::new()?;
-    writer.WriteBytes(&bytes)?;
+    writer.WriteBytes(bytes)?;
+    drop(scaled);
     let buffer = writer.DetachBuffer()?;
     let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
         &buffer,
         BitmapPixelFormat::Bgra8,
-        src.width as i32,
-        src.height as i32,
+        tw as i32,
+        th as i32,
         BitmapAlphaMode::Premultiplied,
     )?;
     let result = engine.RecognizeAsync(&bitmap)?.get()?;
-    // Map boxes back to the original image's pixels.
-    let (kx, ky) = (img.width as f32 / src.width as f32, img.height as f32 / src.height as f32);
+    let _ = bitmap.Close();
+    let (kx, ky) = (img.width as f32 / tw as f32, img.height as f32 / th as f32);
     let mut lines = Vec::new();
     let ocr_lines = result.Lines()?;
     for li in 0..ocr_lines.Size()? {
-        let line = ocr_lines.GetAt(li)?;
-        let words = line.Words()?;
+        let words = ocr_lines.GetAt(li)?.Words()?;
         let mut out = Vec::new();
         for wi in 0..words.Size()? {
             let w = words.GetAt(wi)?;
             let r = w.BoundingRect()?;
             let rect = RectF::new(r.X * kx, r.Y * ky, r.Width * kx, r.Height * ky);
-            out.push((w.Text()?.to_string_lossy(), rect));
+            out.push((ocr_prep::tidy(&w.Text()?.to_string_lossy()), rect));
         }
-        lines.push(out);
+        if !out.is_empty() {
+            lines.push(out);
+        }
     }
-    let _ = bitmap.Close();
-    Ok(Outcome::Text(OcrText::from_lines(lines)))
-}
-
-/// Puts Unicode text on the clipboard (`CF_UNICODETEXT`, CRLF line breaks).
-pub fn copy_text(owner: HWND, text: &str) -> bool {
-    const CF_UNICODETEXT: u32 = 13;
-    let mut w: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().collect();
-    w.push(0);
-    unsafe {
-        let mut opened = false;
-        for _ in 0..20 {
-            if OpenClipboard(owner) != 0 {
-                opened = true;
-                break;
-            }
-            Sleep(15);
-        }
-        if !opened {
-            return false;
-        }
-        EmptyClipboard();
-        let bytes = w.len() * 2;
-        let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        let mut ok = false;
-        if !h.is_null() {
-            let p = GlobalLock(h) as *mut u16;
-            if !p.is_null() {
-                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-                GlobalUnlock(h);
-                ok = !SetClipboardData(CF_UNICODETEXT, h).is_null();
-            }
-            if !ok {
-                windows_sys::Win32::Foundation::GlobalFree(h);
-            }
-        }
-        CloseClipboard();
-        ok
-    }
+    Ok(lines)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kirie_core::raster::{Canvas, Rect};
+    use kirie_core::text::{Align, TextRenderer, NORMAL};
 
+    /// Small light-on-dark interface text, the hardest usual case.
     #[test]
-    fn prep_scale_limits() {
-        assert_eq!(prep_scale(800, 600, 10000), 2.0);
-        assert_eq!(prep_scale(1920, 1080, 10000), 1.0);
-        assert!((prep_scale(20000, 1000, 10000) - 0.5).abs() < 1e-6);
-        assert_eq!(prep_scale(0, 0, 0), 1.0);
+    fn reads_small_text() {
+        let mut img = Image::filled(320, 60, Color::hex(0x202020));
+        let mut c = Canvas::new(&mut img.pixels, 320, 60);
+        let mut text = TextRenderer::new();
+        for (i, line) in ["Settings saved correctly", "Select another folder"].iter().enumerate() {
+            text.draw(&mut c, line, Rect::new(10, 6 + 24 * i as i32, 300, 22), 13, NORMAL, Color::WHITE, Align::Left);
+        }
+        match recognize(&img) {
+            Outcome::Text(t) => {
+                let found = t.text_of(0..=99, |_| false);
+                assert_eq!(found, "Settings saved correctly\nSelect another folder");
+            }
+            // Server editions come without recognizers.
+            other => eprintln!("text recognition is not available ({other:?}): skipped"),
+        }
     }
 }

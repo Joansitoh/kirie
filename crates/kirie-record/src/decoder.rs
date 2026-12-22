@@ -1,14 +1,20 @@
-//! MP4 (H.264) decoding through the Media Foundation source reader.
+//! Decoding of recordings: MP4 (H.264) through the Media Foundation source reader, and animated
+//! GIFs with the `gif` crate. [`Decoder`] hides the difference.
 //!
-//! The reader's built-in video processor converts the decoder output to 32-bit RGB. Frames come
-//! out as opaque top-down [`Image`]s, cropped to the size stored in the container (the decoder
-//! may pad heights to a multiple of 16).
+//! The source reader's built-in video processor converts the decoder output to 32-bit RGB. Frames
+//! come out as opaque top-down [`Image`]s, cropped to the size stored in the container (the
+//! decoder may pad heights to a multiple of 16).
 //!
-//! COM (MTA) and Media Foundation must be started on the calling thread: see [`MfThread`].
+//! For an MP4, COM (MTA) and Media Foundation must be started on the calling thread: see
+//! [`MfThread`]. GIFs need neither.
 
+use std::fs::File;
+use std::io::{Cursor, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::Arc;
 
+use gif::DisposalMethod;
 use kirie_core::Image;
 use windows::core::{Error, Interface, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::E_FAIL;
@@ -61,24 +67,126 @@ pub struct Frame {
 }
 
 pub struct Decoder {
-    reader: IMFSourceReader,
-    /// Height of the decoded buffers.
-    buf_h: u32,
-    /// Default stride of the output type (bytes; negative when bottom-up).
-    stride: i32,
+    source: Source,
+    /// A frame read too far ahead, to be returned next.
+    ahead: Option<Frame>,
     /// Visible size (from the container).
     pub width: u32,
     pub height: u32,
     /// Length in 100 ns units (0 when unknown).
     pub duration: i64,
+    /// The file is an animated GIF.
+    pub gif: bool,
+    /// The file asks to be repeated (GIFs only).
+    pub looping: bool,
+}
+
+enum Source {
+    Mf(MfReader),
+    Gif(GifReader),
+}
+
+/// How much later than the wanted time a frame may start and still count as "on screen" (1 ms,
+/// for times rounded by a container).
+const TOLERANCE: i64 = 10_000;
+
+impl Decoder {
+    pub fn open(path: &Path) -> Result<Decoder> {
+        if is_gif(path) {
+            let data = std::fs::read(path).map_err(|e| failed(&e))?;
+            return Decoder::from_gif(data);
+        }
+        let (reader, duration) = MfReader::open(path)?;
+        let (width, height) = (reader.width, reader.height);
+        Ok(Decoder { source: Source::Mf(reader), ahead: None, width, height, duration, gif: false, looping: false })
+    }
+
+    fn from_gif(data: Vec<u8>) -> Result<Decoder> {
+        let reader = GifReader::new(Arc::from(data))?;
+        let looping = reader.dec.repeat() != gif::Repeat::Finite(0);
+        let (width, height, duration) = (reader.width as u32, reader.height as u32, reader.duration);
+        Ok(Decoder { source: Source::Gif(reader), ahead: None, width, height, duration, gif: true, looping })
+    }
+
+    /// Next frame, or `None` at the end of the video.
+    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
+        if let Some(f) = self.ahead.take() {
+            return Ok(Some(f));
+        }
+        match &mut self.source {
+            Source::Mf(r) => r.next_frame(),
+            Source::Gif(r) => r.next_frame(),
+        }
+    }
+
+    /// Gives back the frame just read: [`Decoder::next_frame`] returns it again.
+    pub fn unread(&mut self, frame: Frame) {
+        self.ahead = Some(frame);
+    }
+
+    /// Moves to a point at or before `time` (100 ns units) from which the frame shown at `time`
+    /// can be decoded. Decode forward with [`Decoder::advance_to`], or use
+    /// [`Decoder::frame_at`].
+    pub fn seek(&mut self, time: i64) -> Result<()> {
+        self.ahead = None;
+        // Past the last frame there would be nothing to read.
+        let latest = if self.duration > 0 { self.duration - 1_000_000 } else { i64::MAX };
+        let time = time.min(latest).max(0);
+        match &mut self.source {
+            Source::Mf(r) => r.seek(time),
+            Source::Gif(r) => r.seek(time),
+        }
+    }
+
+    /// Decodes forward to the last frame that starts at or before `time`. `None` when the next
+    /// frame starts later (it stays unread) or there are no more.
+    pub fn advance_to(&mut self, time: i64) -> Result<Option<Frame>> {
+        let mut last = None;
+        while let Some(f) = self.next_frame()? {
+            if f.time > time + TOLERANCE {
+                self.unread(f);
+                break;
+            }
+            last = Some(f);
+        }
+        Ok(last)
+    }
+
+    /// The frame on screen at `time`: seeks, then decodes forward to it. Falls back to the first
+    /// frame before the start and to the last one past the end. [`Decoder::next_frame`] goes on
+    /// with the frame after it.
+    pub fn frame_at(&mut self, time: i64) -> Result<Option<Frame>> {
+        self.seek(time)?;
+        match self.advance_to(time)? {
+            Some(f) => Ok(Some(f)),
+            None => self.next_frame(),
+        }
+    }
+}
+
+fn failed(e: &dyn std::fmt::Display) -> Error {
+    Error::new(E_FAIL, e.to_string())
+}
+
+// --- MP4 ---------------------------------------------------------------------------------------
+
+struct MfReader {
+    reader: IMFSourceReader,
+    /// Height of the decoded buffers.
+    buf_h: u32,
+    /// Default stride of the output type (bytes; negative when bottom-up).
+    stride: i32,
+    width: u32,
+    height: u32,
 }
 
 fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
 }
 
-impl Decoder {
-    pub fn open(path: &Path) -> Result<Decoder> {
+impl MfReader {
+    /// Opens the file; returns the reader and the duration (0 when unknown).
+    fn open(path: &Path) -> Result<(MfReader, i64)> {
         unsafe {
             let url: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
             let mut attrs: Option<IMFAttributes> = None;
@@ -105,19 +213,12 @@ impl Decoder {
                 .map(|pv| pv.Anonymous.Anonymous.Anonymous.hVal)
                 .unwrap_or(0)
                 .max(0);
-            Ok(Decoder {
-                reader,
-                buf_h,
-                stride,
-                width: width.min(buf_w).max(1),
-                height: height.min(buf_h).max(1),
-                duration,
-            })
+            let (width, height) = (width.min(buf_w).max(1), height.min(buf_h).max(1));
+            Ok((MfReader { reader, buf_h, stride, width, height }, duration))
         }
     }
 
-    /// Next frame, or `None` at the end of the video.
-    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
+    fn next_frame(&mut self) -> Result<Option<Frame>> {
         loop {
             let mut flags = 0u32;
             let mut time = 0i64;
@@ -135,32 +236,15 @@ impl Decoder {
         }
     }
 
-    /// Moves to the last key frame at or before `time` (100 ns units). Decode forward with
-    /// [`Decoder::next_frame`] to reach an exact frame, or use [`Decoder::frame_at`].
-    pub fn seek(&mut self, time: i64) -> Result<()> {
+    /// Moves to the last key frame at or before `time`.
+    fn seek(&mut self, time: i64) -> Result<()> {
         unsafe {
             let mut pv = PROPVARIANT::default();
             (*pv.Anonymous.Anonymous).vt = VT_I8;
-            (*pv.Anonymous.Anonymous).Anonymous.hVal = time.max(0);
+            (*pv.Anonymous.Anonymous).Anonymous.hVal = time;
             let null = GUID::zeroed();
             self.reader.SetCurrentPosition(&null, &pv)
         }
-    }
-
-    /// The frame shown at `time`: seeks, then decodes forward to it. Falls back to the last
-    /// frame when `time` is past the end.
-    pub fn frame_at(&mut self, time: i64) -> Result<Option<Frame>> {
-        self.seek(time)?;
-        // Half a frame (at 30 fps) of tolerance.
-        let target = time - 166_666;
-        let mut last = None;
-        while let Some(f) = self.next_frame()? {
-            if f.time >= target {
-                return Ok(Some(f));
-            }
-            last = Some(f);
-        }
-        Ok(last)
     }
 
     unsafe fn convert(&self, sample: &IMFSample) -> Result<Image> {
@@ -204,9 +288,279 @@ unsafe fn copy_rows(img: &mut Image, row0: *const u8, pitch: isize, w: usize, h:
     }
 }
 
+// --- GIF ---------------------------------------------------------------------------------------
+
+/// Largest canvas accepted, in pixels (keeps a corrupt header from asking for gigabytes).
+const MAX_GIF_PIXELS: usize = 50_000_000;
+
+fn is_gif(path: &Path) -> bool {
+    let mut magic = [0u8; 4];
+    File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == *b"GIF8"
+}
+
+/// `true` for a GIF with more than one frame. Reads the file only up to its second frame.
+pub fn is_animated_gif(path: &Path) -> bool {
+    if !is_gif(path) {
+        return false;
+    }
+    let Ok(file) = File::open(path) else { return false };
+    let mut options = gif::DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let Ok(mut dec) = options.read_info(file) else { return false };
+    (0..2).all(|_| matches!(dec.next_frame_info(), Ok(Some(_))))
+}
+
+/// Time a frame stays, in 100 ns units. Delays under 2 hundredths mean "unset": they last 0.1 s,
+/// like in browsers.
+fn gif_delay(hundredths: u16) -> i64 {
+    (if hundredths < 2 { 10 } else { hundredths as i64 }) * 100_000
+}
+
+type GifData = Cursor<Arc<[u8]>>;
+
+/// What to do with the canvas before drawing the next frame.
+enum Undo {
+    Nothing,
+    /// Clear a rectangle: `(x, y, width, height)`.
+    Clear(usize, usize, usize, usize),
+    Restore(Vec<u32>),
+}
+
+/// Composes the frames of a GIF one after the other. The file is kept in memory, so it is not
+/// locked and going back is cheap.
+struct GifReader {
+    data: Arc<[u8]>,
+    dec: gif::Decoder<GifData>,
+    width: usize,
+    height: usize,
+    /// Start time of every frame.
+    starts: Vec<i64>,
+    duration: i64,
+    /// Index of the frame to compose next.
+    next: usize,
+    /// Composed frame; 0 where nothing was drawn yet.
+    canvas: Vec<u32>,
+    undo: Undo,
+    indices: Vec<u8>,
+}
+
+impl GifReader {
+    fn new(data: Arc<[u8]>) -> Result<GifReader> {
+        // First pass: only the timing.
+        let mut options = gif::DecodeOptions::new();
+        options.skip_frame_decoding(true);
+        let mut scan = options.read_info(Cursor::new(data.clone())).map_err(|e| failed(&e))?;
+        let (mut starts, mut duration) = (Vec::new(), 0i64);
+        while let Ok(Some(f)) = scan.next_frame_info() {
+            starts.push(duration);
+            duration += gif_delay(f.delay);
+        }
+        let dec = Self::start(&data)?;
+        let (width, height) = (dec.width() as usize, dec.height() as usize);
+        if starts.is_empty() || width == 0 || height == 0 || width * height > MAX_GIF_PIXELS {
+            return Err(failed(&"unsupported GIF"));
+        }
+        Ok(GifReader {
+            data,
+            dec,
+            width,
+            height,
+            starts,
+            duration,
+            next: 0,
+            canvas: vec![0; width * height],
+            undo: Undo::Nothing,
+            indices: Vec::new(),
+        })
+    }
+
+    fn start(data: &Arc<[u8]>) -> Result<gif::Decoder<GifData>> {
+        gif::DecodeOptions::new().read_info(Cursor::new(data.clone())).map_err(|e| failed(&e))
+    }
+
+    fn next_frame(&mut self) -> Result<Option<Frame>> {
+        let Some(&time) = self.starts.get(self.next) else { return Ok(None) };
+        match self.compose() {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            // A damaged file plays up to the damage.
+            Err(_) if self.next > 0 => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let pixels = self.canvas.iter().map(|&p| if p == 0 { 0xFFFF_FFFF } else { p }).collect();
+        Ok(Some(Frame { time, image: Image { width: self.width as u32, height: self.height as u32, pixels } }))
+    }
+
+    /// Makes the frame shown at `time` the next one.
+    fn seek(&mut self, time: i64) -> Result<()> {
+        let index = self.starts.partition_point(|&s| s <= time).saturating_sub(1);
+        if index < self.next {
+            self.dec = Self::start(&self.data)?;
+            self.canvas.fill(0);
+            self.undo = Undo::Nothing;
+            self.next = 0;
+        }
+        while self.next < index {
+            if !self.compose()? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the next frame on the canvas. `false` at the end.
+    fn compose(&mut self) -> Result<bool> {
+        let cw = self.width;
+        match std::mem::replace(&mut self.undo, Undo::Nothing) {
+            Undo::Nothing => {}
+            Undo::Clear(x, y, w, h) => {
+                for row in y..y + h {
+                    self.canvas[row * cw + x..row * cw + x + w].fill(0);
+                }
+            }
+            Undo::Restore(old) => self.canvas = old,
+        }
+        let Some(f) = self.dec.next_frame_info().map_err(|e| failed(&e))? else { return Ok(false) };
+        let (left, top) = (f.left as usize, f.top as usize);
+        let (fw, fh) = (f.width as usize, f.height as usize);
+        let (dispose, transparent) = (f.dispose, f.transparent);
+        // Part of the frame that falls on the canvas.
+        let (w, h) = (fw.min(cw.saturating_sub(left)), fh.min(self.height.saturating_sub(top)));
+        if fw * fh > MAX_GIF_PIXELS {
+            return Err(failed(&"unsupported GIF"));
+        }
+        if w > 0 && h > 0 {
+            self.undo = match dispose {
+                DisposalMethod::Background => Undo::Clear(left, top, w, h),
+                DisposalMethod::Previous => Undo::Restore(self.canvas.clone()),
+                DisposalMethod::Any | DisposalMethod::Keep => Undo::Nothing,
+            };
+            self.indices.clear();
+            self.indices.resize(fw * fh, 0);
+            self.dec.read_into_buffer(&mut self.indices).map_err(|e| failed(&e))?;
+            let colors: Vec<u32> = self
+                .dec
+                .palette()
+                .map_err(|e| failed(&e))?
+                .chunks_exact(3)
+                .map(|c| 0xFF00_0000 | ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32)
+                .collect();
+            for y in 0..h {
+                let src = &self.indices[y * fw..y * fw + w];
+                let at = (top + y) * cw + left;
+                for (d, &i) in self.canvas[at..at + w].iter_mut().zip(src) {
+                    if Some(i) == transparent {
+                        continue;
+                    }
+                    if let Some(&c) = colors.get(i as usize) {
+                        *d = c;
+                    }
+                }
+            }
+        }
+        self.next += 1;
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
+
+    const RED: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+    const WHITE: u32 = 0xFFFF_FFFF;
+
+    fn gif_frame(x: u16, w: u16, delay: u16, dispose: DisposalMethod, indices: &[u8]) -> gif::Frame<'static> {
+        gif::Frame {
+            left: x,
+            width: w,
+            height: 1,
+            delay,
+            dispose,
+            transparent: Some(2),
+            palette: Some(vec![255, 0, 0, 0, 255, 0, 9, 9, 9]),
+            buffer: Cow::Owned(indices.to_vec()),
+            ..gif::Frame::default()
+        }
+    }
+
+    /// 3×1 pixels, four frames with every kind of disposal.
+    fn sample() -> Vec<u8> {
+        let mut data = Vec::new();
+        {
+            let mut enc = gif::Encoder::new(&mut data, 3, 1, &[]).unwrap();
+            enc.set_repeat(gif::Repeat::Infinite).unwrap();
+            enc.write_frame(&gif_frame(0, 3, 0, DisposalMethod::Keep, &[0, 0, 2])).unwrap();
+            enc.write_frame(&gif_frame(1, 2, 20, DisposalMethod::Previous, &[1, 1])).unwrap();
+            enc.write_frame(&gif_frame(0, 1, 5, DisposalMethod::Background, &[1])).unwrap();
+            enc.write_frame(&gif_frame(2, 1, 5, DisposalMethod::Keep, &[1])).unwrap();
+        }
+        data
+    }
+
+    #[test]
+    fn gif_frames_are_composed() {
+        let mut d = Decoder::from_gif(sample()).unwrap();
+        assert_eq!((d.width, d.height), (3, 1));
+        assert!(d.gif && d.looping);
+        // 10 (unset) + 20 + 5 + 5 hundredths.
+        assert_eq!(d.duration, 4_000_000);
+        let want: [(i64, [u32; 3]); 4] = [
+            (0, [RED, RED, WHITE]),
+            (1_000_000, [RED, GREEN, GREEN]),
+            (3_000_000, [GREEN, RED, WHITE]),
+            (3_500_000, [WHITE, RED, GREEN]),
+        ];
+        for (time, px) in want {
+            let f = d.next_frame().unwrap().unwrap();
+            assert_eq!(f.time, time);
+            assert_eq!(f.image.pixels, px.to_vec());
+        }
+        assert!(d.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn gif_seeks_to_the_frame_on_screen() {
+        let mut d = Decoder::from_gif(sample()).unwrap();
+        assert_eq!(d.frame_at(3_200_000).unwrap().unwrap().time, 3_000_000);
+        assert_eq!(d.next_frame().unwrap().unwrap().time, 3_500_000);
+        // Back again: the picture is composed from the start.
+        let f = d.frame_at(2_000_000).unwrap().unwrap();
+        assert_eq!((f.time, f.image.pixels), (1_000_000, vec![RED, GREEN, GREEN]));
+        assert_eq!(d.frame_at(99_000_000).unwrap().unwrap().time, 3_500_000);
+    }
+
+    #[test]
+    fn frames_can_be_unread() {
+        let mut d = Decoder::from_gif(sample()).unwrap();
+        assert_eq!(d.advance_to(1_500_000).unwrap().unwrap().time, 1_000_000);
+        // The next one starts later than asked: it is still there afterwards.
+        assert!(d.advance_to(1_600_000).unwrap().is_none());
+        assert_eq!(d.next_frame().unwrap().unwrap().time, 3_000_000);
+    }
+
+    #[test]
+    fn tells_animated_gifs_apart() {
+        let dir = std::env::temp_dir();
+        let id = std::process::id();
+        let (moving, still) = (dir.join(format!("kirie-moving-{id}.gif")), dir.join(format!("kirie-still-{id}.gif")));
+        std::fs::write(&moving, sample()).unwrap();
+        let mut one = Vec::new();
+        {
+            let mut enc = gif::Encoder::new(&mut one, 3, 1, &[]).unwrap();
+            enc.write_frame(&gif_frame(0, 3, 0, DisposalMethod::Keep, &[0, 1, 0])).unwrap();
+        }
+        std::fs::write(&still, one).unwrap();
+        assert!(is_animated_gif(&moving));
+        assert!(!is_animated_gif(&still));
+        assert!(!is_animated_gif(&dir.join("kirie-missing.gif")));
+        assert_eq!(Decoder::open(&moving).unwrap().duration, 4_000_000);
+        let _ = std::fs::remove_file(&moving);
+        let _ = std::fs::remove_file(&still);
+    }
 
     #[test]
     fn unpack_splits_size() {

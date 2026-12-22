@@ -6,6 +6,9 @@
 //! Everything also works from the keyboard: in rectangle mode the arrow keys move a crosshair
 //! (with a magnifier), Enter/Space sets the first corner, the arrows then resize and Enter
 //! captures; in window mode Tab/Shift+Tab cycle through the windows and Enter captures.
+//!
+//! While dragging a rectangle, Shift keeps it square and Space moves it. The magnifier can also
+//! follow the mouse (always, or while Ctrl is held), and C copies the colour under the pointer.
 
 mod glyphs;
 mod strings;
@@ -26,24 +29,29 @@ use kirie_core::ui::{button_bg, show_menu, MenuItem};
 use kirie_core::win::{
     create_window, dp, dpf, draw_pixels, force_foreground, x_lparam, y_lparam, WindowProc, WindowSpec,
 };
-use kirie_core::{Canvas, Color, Image, Rect, SnipMode};
+use kirie_core::{clipboard, Canvas, Color, Image, Rect, SnipMode};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, CreateRectRgn, DeleteObject, EndPaint, GetRegionData, GetUpdateRgn, InvalidateRect, PAINTSTRUCT,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_C, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsWindow, KillTimer, LoadCursorW, PostMessageW,
     PostQuitMessage, SetCursor, SetTimer, ShowWindow, TranslateMessage, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, MSG,
-    SW_HIDE, SW_SHOW, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
-    WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_HIDE, SW_SHOW, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Brightness kept outside the selection (out of 255).
 const DIM: u32 = 118;
 const TIMER_TOOLTIP: usize = 1;
-/// Source pixels across the keyboard magnifier (odd, so one sits in the middle).
+const TIMER_COPIED: usize = 2;
+/// How long the magnifier says that the colour was copied.
+const COPIED_MS: u32 = 1_500;
+/// Source pixels across the magnifier (odd, so one sits in the middle).
 const LOUPE_CELLS: i32 = 15;
 
 const K_ESCAPE: u32 = VK_ESCAPE as u32;
@@ -54,6 +62,9 @@ const K_DOWN: u32 = VK_DOWN as u32;
 const K_RETURN: u32 = VK_RETURN as u32;
 const K_SPACE: u32 = VK_SPACE as u32;
 const K_TAB: u32 = VK_TAB as u32;
+const K_SHIFT: u32 = VK_SHIFT as u32;
+const K_CONTROL: u32 = VK_CONTROL as u32;
+const K_C: u32 = VK_C as u32;
 
 pub struct Options {
     pub mode: SnipMode,
@@ -65,6 +76,9 @@ pub struct Options {
     pub record: bool,
     /// Paste the mouse pointer, where it is now, onto the captured image.
     pub pointer: bool,
+    /// Always show the magnifier next to the mouse while selecting a rectangle. When off it
+    /// still appears while Ctrl is held.
+    pub magnifier: bool,
 }
 
 pub enum Outcome {
@@ -135,15 +149,98 @@ fn btn_label(b: Btn) -> &'static str {
     }
 }
 
-/// Geometry and labels of the keyboard crosshair and magnifier for one paint.
-struct KbView {
+/// Geometry and labels of the magnifier (and the keyboard crosshair) for one paint.
+struct LoupeView {
     x: i32,
     y: i32,
+    /// Selecting by keyboard: full-length crosshair and the first corner.
+    keyboard: bool,
     anchor: Option<(i32, i32)>,
     loupe: Rect,
     label: Rect,
     line1: String,
-    line2: &'static str,
+    line2: String,
+    /// Width of `line2`, needed to centre it together with the colour sample.
+    line2_w: i32,
+    /// Colour sample drawn before `line2`.
+    swatch: Option<Color>,
+}
+
+impl LoupeView {
+    /// Everything the magnifier paints next to the pointer (not the crosshair).
+    fn bounds(&self) -> Rect {
+        self.loupe.inflate(4).union(&self.label.inflate(2))
+    }
+}
+
+fn key_down(vk: u32) -> bool {
+    unsafe { GetKeyState(vk as i32) < 0 }
+}
+
+fn dim_row(dst: &mut [u32], src: &[u32]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = dim(*s, DIM);
+    }
+}
+
+/// Corner opposite to `a` of the largest square towards `p` that stays inside `area`.
+fn square_corner(a: (i32, i32), p: (i32, i32), area: Rect) -> (i32, i32) {
+    let (dx, dy) = (p.0 - a.0, p.1 - a.1);
+    let (sx, sy) = (if dx < 0 { -1 } else { 1 }, if dy < 0 { -1 } else { 1 });
+    let room_x = if sx < 0 { a.0 - area.x } else { area.right() - a.0 };
+    let room_y = if sy < 0 { a.1 - area.y } else { area.bottom() - a.1 };
+    let side = dx.abs().max(dy.abs()).min(room_x).min(room_y).max(0);
+    (a.0 + sx * side, a.1 + sy * side)
+}
+
+/// Areas to repaint when the selection goes from `old` to `new`: all of both, `pad` pixels of
+/// border included, except the part that stays selected.
+fn changed_areas(old: Rect, new: Rect, pad: i32) -> Vec<Rect> {
+    let u = old.union(&new);
+    if u.is_empty() {
+        return Vec::new();
+    }
+    let u = u.inflate(pad);
+    // One pixel of margin for the anti-aliased border.
+    let keep = old.intersect(&new).inflate(-1);
+    if keep.is_empty() {
+        return vec![u];
+    }
+    let mut out = vec![
+        Rect::from_ltrb(u.x, u.y, u.right(), keep.y),
+        Rect::from_ltrb(u.x, keep.bottom(), u.right(), u.bottom()),
+        Rect::from_ltrb(u.x, keep.y, keep.x, keep.bottom()),
+        Rect::from_ltrb(keep.right(), keep.y, u.right(), keep.bottom()),
+    ];
+    out.retain(|r| !r.is_empty());
+    out
+}
+
+/// The separate rectangles waiting to be painted. `BeginPaint` only gives their bounding box,
+/// which is nearly the whole screen while a corner of a large selection moves. Empty when they
+/// are unknown or too many to be worth it.
+fn update_areas(hwnd: HWND) -> Vec<Rect> {
+    const MAX_RECTS: usize = 64;
+    // RGNDATA: a header of 8 words (its own size first, the rectangle count third), then the
+    // rectangles as left, top, right, bottom.
+    let mut buf = [0i32; 8 + 4 * MAX_RECTS];
+    let got = unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if rgn.is_null() {
+            return Vec::new();
+        }
+        GetUpdateRgn(hwnd, rgn, 0);
+        let got = GetRegionData(rgn, std::mem::size_of_val(&buf) as u32, buf.as_mut_ptr().cast());
+        DeleteObject(rgn);
+        got
+    };
+    if got == 0 {
+        return Vec::new();
+    }
+    let first = buf[0].max(0) as usize / 4;
+    let count = (buf[2].max(0) as usize).min(MAX_RECTS);
+    let Some(rects) = buf.get(first..first + 4 * count) else { return Vec::new() };
+    rects.chunks_exact(4).map(|r| Rect::from_ltrb(r[0], r[1], r[2], r[3])).collect()
 }
 
 struct Overlay {
@@ -188,7 +285,16 @@ struct Overlay {
     kb: Option<(i32, i32)>,
     kb_anchor: Option<(i32, i32)>,
     kb_win: Option<usize>,
+    /// Pixels of the magnifier.
     loupe: Vec<u32>,
+    // Magnifier next to the mouse.
+    magnifier: bool,
+    /// Ctrl is held: show the magnifier even when the setting is off.
+    ctrl: bool,
+    /// Where it was painted last.
+    loupe_area: Option<Rect>,
+    /// Colour copied a moment ago.
+    copied: Option<Color>,
     result: Rc<RefCell<Option<Outcome>>>,
     done: Rc<Cell<bool>>,
     menu_request: Rc<Cell<bool>>,
@@ -263,12 +369,18 @@ pub fn select(opts: &Options) -> Outcome {
         kb_anchor: None,
         kb_win: None,
         loupe: Vec::new(),
+        magnifier: opts.magnifier,
+        ctrl: false,
+        loupe_area: None,
+        copied: None,
         result: result.clone(),
         done: done.clone(),
         menu_request: menu_request.clone(),
     };
     ov.layout_toolbar();
     ov.render_toolbar();
+    ov.over_toolbar = ov.on_toolbar(ov.last_mouse.0, ov.last_mouse.1);
+    ov.sync_loupe();
 
     let hwnd = create_window(
         &WindowSpec {
@@ -514,7 +626,7 @@ impl Overlay {
         }
     }
 
-    fn compose(&mut self, r: Rect, kbv: Option<&KbView>) {
+    fn compose(&mut self, r: Rect, view: Option<&LoupeView>) {
         let n = (r.w * r.h) as usize;
         if self.scratch.len() < n {
             self.scratch.resize(n, 0);
@@ -526,16 +638,13 @@ impl Overlay {
             let dst = &mut self.scratch[((y - r.y) * r.w) as usize..((y - r.y + 1) * r.w) as usize];
             match hl {
                 Some(h) if y >= h.y && y < h.bottom() => {
-                    for (i, (d, s)) in dst.iter_mut().zip(src).enumerate() {
-                        let x = r.x + i as i32;
-                        *d = if x >= h.x && x < h.right() { *s } else { dim(*s, DIM) };
-                    }
+                    let a = (h.x - r.x).clamp(0, r.w) as usize;
+                    let b = (h.right() - r.x).clamp(a as i32, r.w) as usize;
+                    dim_row(&mut dst[..a], &src[..a]);
+                    dst[a..b].copy_from_slice(&src[a..b]);
+                    dim_row(&mut dst[b..], &src[b..]);
                 }
-                _ => {
-                    for (d, s) in dst.iter_mut().zip(src) {
-                        *d = dim(*s, DIM);
-                    }
-                }
+                _ => dim_row(dst, src),
             }
         }
         let bw = self.border_width();
@@ -552,7 +661,7 @@ impl Overlay {
             m.polyline(&self.free, dpf(1.0, self.dpi).max(1.0), false);
             c.blend_mask(&m, Color::WHITE);
         }
-        if let Some(k) = kbv {
+        if let Some(k) = view.filter(|k| k.keyboard) {
             // Full-length crosshair with a dark halo so it shows on any background.
             let halo = Color::argb(0x90, 0, 0, 0);
             c.fill_rect(Rect::new(k.x - 1, client.y, 3, client.h), halo);
@@ -564,6 +673,8 @@ impl Overlay {
                 c.fill_circle(ax as f32, ay as f32, rad, pal.accent);
                 c.stroke_circle(ax as f32, ay as f32, rad, 1.0, Color::WHITE);
             }
+        }
+        if let Some(k) = view.filter(|k| !k.bounds().intersect(&r).is_empty()) {
             // Magnifier.
             let l = k.loupe;
             if self.loupe.len() == (l.w * l.h) as usize {
@@ -571,7 +682,7 @@ impl Overlay {
             }
             let (fx, fy, fw, fh) = (l.x as f32 - 2.0, l.y as f32 - 2.0, l.w as f32 + 4.0, l.h as f32 + 4.0);
             c.stroke_round_rect(fx, fy, fw, fh, 0.0, 2.0, pal.accent);
-            // Position / size and what Enter does next.
+            // Position / size, then what Enter does next or the colour.
             let lb = k.label;
             let rad = dpf(4.0, d);
             c.fill_round_rect(lb.x as f32, lb.y as f32, lb.w as f32, lb.h as f32, rad, pal.flyout);
@@ -579,9 +690,18 @@ impl Overlay {
             let lh = dp(20.0, d);
             let top = lb.y + dp(4.0, d);
             let r1 = Rect::new(lb.x, top, lb.w, lh);
-            let r2 = Rect::new(lb.x, top + lh, lb.w, lh);
+            let mut r2 = Rect::new(lb.x, top + lh, lb.w, lh);
             self.text.draw(&mut c, &k.line1, r1, dp(13.0, d), SEMIBOLD, pal.text, Align::Center);
-            self.text.draw(&mut c, k.line2, r2, dp(12.0, d), NORMAL, pal.text_secondary, Align::Center);
+            if let Some(col) = k.swatch {
+                let (sz, gap) = (dp(12.0, d), dp(6.0, d));
+                let sx = lb.x + (lb.w - sz - gap - k.line2_w) / 2;
+                let sy = r2.y + (lh - sz) / 2;
+                let (fx, fy, fs) = (sx as f32, sy as f32, sz as f32);
+                c.fill_round_rect(fx, fy, fs, fs, dpf(2.0, d), col);
+                c.stroke_round_rect(fx, fy, fs, fs, dpf(2.0, d), 1.0, pal.control_border);
+                r2 = Rect::new(r2.x + sz + gap, r2.y, r2.w - sz - gap, r2.h);
+            }
+            self.text.draw(&mut c, &k.line2, r2, dp(12.0, d), NORMAL, pal.text_secondary, Align::Center);
         }
         if !self.dragging {
             c.blit(&self.tb_buf, self.tb_rect.w, self.tb_rect.h, self.tb_rect.x, self.tb_rect.y);
@@ -596,19 +716,26 @@ impl Overlay {
 
     fn paint(&mut self, hwnd: HWND) {
         unsafe {
+            // Asked before `BeginPaint`, which marks everything as painted.
+            let mut areas = update_areas(hwnd);
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
-            let r = kirie_core::win::rect_from_win(&ps.rcPaint).intersect(&self.client());
+            let all = kirie_core::win::rect_from_win(&ps.rcPaint).intersect(&self.client());
+            if areas.is_empty() {
+                areas.push(all);
+            }
+            let view = self.kb_view().or_else(|| self.mouse_view());
             // Compose in horizontal bands to keep the scratch buffer small.
-            let kbv = self.kb_view();
             let band = 96;
-            let mut y = r.y;
-            while y < r.bottom() {
-                let h = band.min(r.bottom() - y);
-                let br = Rect::new(r.x, y, r.w, h);
-                self.compose(br, kbv.as_ref());
-                draw_pixels(hdc, br.x, br.y, &self.scratch[..(br.w * br.h) as usize], br.w, br.h);
-                y += h;
+            for r in areas.iter().map(|a| a.intersect(&all)) {
+                let mut y = r.y;
+                while y < r.bottom() {
+                    let h = band.min(r.bottom() - y);
+                    let br = Rect::new(r.x, y, r.w, h);
+                    self.compose(br, view.as_ref());
+                    draw_pixels(hdc, br.x, br.y, &self.scratch[..(br.w * br.h) as usize], br.w, br.h);
+                    y += h;
+                }
             }
             EndPaint(hwnd, &ps);
         }
@@ -717,7 +844,7 @@ impl Overlay {
             self.sel = Rect::from_points(a.0, a.1, p.0, p.1);
         }
         self.tip = None;
-        self.render_loupe();
+        self.sync_loupe();
         self.invalidate_all(hwnd);
     }
 
@@ -735,9 +862,15 @@ impl Overlay {
         self.invalidate_all(hwnd);
     }
 
-    /// Fills the magnifier with the pixels around the crosshair.
-    fn render_loupe(&mut self) {
-        let Some((x, y)) = self.kb else { return };
+    /// The pixel the magnifier is centred on: under the crosshair, or under the mouse.
+    fn loupe_point(&self) -> (i32, i32) {
+        let c = self.client();
+        let (x, y) = self.kb.unwrap_or(self.last_mouse);
+        (x.clamp(0, (c.w - 1).max(0)), y.clamp(0, (c.h - 1).max(0)))
+    }
+
+    /// Fills the magnifier with the pixels around `(x, y)`.
+    fn render_loupe(&mut self, (x, y): (i32, i32)) {
         let zoom = self.loupe_zoom();
         let size = zoom * LOUPE_CELLS;
         let half = LOUPE_CELLS / 2;
@@ -764,23 +897,21 @@ impl Overlay {
         c.stroke_round_rect(o, o, z, z, 0.0, 1.0, Color::WHITE);
     }
 
-    fn kb_view(&mut self) -> Option<KbView> {
-        let (x, y) = self.kb?;
-        if self.mode != SnipMode::Rect {
-            return None;
-        }
+    /// Places the magnifier and its label next to `(x, y)`, on the same monitor.
+    fn place_view(
+        &mut self,
+        (x, y): (i32, i32),
+        keyboard: bool,
+        line1: String,
+        line2: String,
+        swatch: Option<Color>,
+    ) -> LoupeView {
         let d = self.dpi;
         let size = self.loupe_zoom() * LOUPE_CELLS;
         let gap = dp(24.0, d);
-        let (line1, line2) = match self.kb_anchor {
-            Some(a) => {
-                let r = Rect::from_points(a.0, a.1, x, y);
-                (format!("{} \u{d7} {}", r.w, r.h), strings::s().kb_resize)
-            }
-            None => (format!("{}, {}", x + self.origin.0, y + self.origin.1), strings::s().kb_first),
-        };
         let (w1, _) = self.text.measure(&line1, dp(13.0, d), SEMIBOLD);
-        let (w2, _) = self.text.measure(line2, dp(12.0, d), NORMAL);
+        let (line2_w, _) = self.text.measure(&line2, dp(12.0, d), NORMAL);
+        let w2 = line2_w + if swatch.is_some() { dp(18.0, d) } else { 0 };
         let total_w = w1.max(w2).max(size) + dp(16.0, d);
         let label_h = dp(48.0, d);
         let space = dp(6.0, d);
@@ -798,15 +929,102 @@ impl Overlay {
         }
         let bx = bx.clamp(mon.x, (mon.right() - total_w).max(mon.x));
         let by = by.clamp(mon.y, (mon.bottom() - total_h).max(mon.y));
-        Some(KbView {
+        LoupeView {
             x,
             y,
-            anchor: self.kb_anchor,
+            keyboard,
+            anchor: if keyboard { self.kb_anchor } else { None },
             loupe: Rect::new(bx + (total_w - size) / 2, by, size, size),
             label: Rect::new(bx, by + size + space, total_w, label_h),
             line1,
             line2,
-        })
+            line2_w,
+            swatch,
+        }
+    }
+
+    fn kb_view(&mut self) -> Option<LoupeView> {
+        let (x, y) = self.kb?;
+        if self.mode != SnipMode::Rect {
+            return None;
+        }
+        let (line1, hint) = match self.kb_anchor {
+            Some(a) => {
+                let r = Rect::from_points(a.0, a.1, x, y);
+                (format!("{} \u{d7} {}", r.w, r.h), strings::s().kb_resize)
+            }
+            None => (format!("{}, {}", x + self.origin.0, y + self.origin.1), strings::s().kb_first),
+        };
+        let line2 = match self.copied {
+            Some(c) => strings::s().color_copied.replace("{0}", &c.to_hex_string()),
+            None => hint.to_string(),
+        };
+        let swatch = self.copied;
+        Some(self.place_view((x, y), true, line1, line2, swatch))
+    }
+
+    /// The magnifier next to the mouse: size while dragging, position before, and the colour
+    /// under the pointer. `None` when it should not show.
+    fn mouse_view(&mut self) -> Option<LoupeView> {
+        if self.kb.is_some() {
+            return None;
+        }
+        let wanted = self.mode == SnipMode::Rect && (self.magnifier || self.ctrl) && !self.over_toolbar;
+        if !wanted && self.copied.is_none() {
+            return None;
+        }
+        let p = self.loupe_point();
+        let color = self.color_at(p);
+        let line1 = if self.dragging && self.mode == SnipMode::Rect {
+            format!("{} \u{d7} {}", self.sel.w, self.sel.h)
+        } else {
+            format!("{}, {}", p.0 + self.origin.0, p.1 + self.origin.1)
+        };
+        let (line2, swatch) = match self.copied {
+            Some(c) => (strings::s().color_copied.replace("{0}", &c.to_hex_string()), c),
+            None => (format!("{} \u{b7} {}", color.to_hex_string(), strings::s().copy_color), color),
+        };
+        Some(self.place_view(p, false, line1, line2, Some(swatch)))
+    }
+
+    /// Colour of the frozen screen at a pixel inside it.
+    fn color_at(&self, (x, y): (i32, i32)) -> Color {
+        let i = y as usize * self.shot.width as usize + x as usize;
+        Color(self.shot.pixels.get(i).copied().unwrap_or(0) | 0xFF00_0000)
+    }
+
+    /// Renders the magnifier for the current state. Returns where it was and where it goes now.
+    fn sync_loupe(&mut self) -> [Option<Rect>; 2] {
+        let area = self.mouse_view().map(|v| v.bounds());
+        if area.is_some() || self.kb.is_some() {
+            self.render_loupe(self.loupe_point());
+        }
+        [std::mem::replace(&mut self.loupe_area, area), area]
+    }
+
+    /// Moves, shows or hides the magnifier next to the mouse, repainting only what it covers.
+    fn update_loupe(&mut self, hwnd: HWND) {
+        for r in self.sync_loupe().into_iter().flatten() {
+            self.invalidate(hwnd, r);
+        }
+    }
+
+    /// Repaints the magnifier after its label changed.
+    fn refresh_label(&mut self, hwnd: HWND) {
+        self.update_loupe(hwnd);
+        if self.kb.is_some() {
+            self.invalidate_all(hwnd);
+        }
+    }
+
+    /// Copies the colour under the crosshair or the mouse as `#RRGGBB`.
+    fn copy_color(&mut self, hwnd: HWND) {
+        let color = self.color_at(self.loupe_point());
+        if clipboard::copy_text(hwnd, &color.to_hex_string()) {
+            self.copied = Some(color);
+            unsafe { SetTimer(hwnd, TIMER_COPIED, COPIED_MS, None) };
+            self.refresh_label(hwnd);
+        }
     }
 
     fn cycle_window(&mut self, hwnd: HWND, back: bool) {
@@ -836,10 +1054,15 @@ impl Overlay {
             self.finish(hwnd, Outcome::Cancelled { mode });
             return;
         }
+        match vk {
+            K_C => return self.copy_color(hwnd),
+            K_SHIFT | K_CONTROL => return self.modifier_changed(hwnd),
+            _ => {}
+        }
         if self.dragging {
             return;
         }
-        let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        let shift = key_down(K_SHIFT);
         match (self.mode, vk) {
             (SnipMode::Rect, K_LEFT | K_RIGHT | K_UP | K_DOWN) => {
                 let step = if shift { dp(10.0, self.dpi).max(10) } else { 1 };
@@ -876,6 +1099,32 @@ impl Overlay {
             }
             (SnipMode::Full, K_RETURN | K_SPACE) => self.click(hwnd, Btn::Mode(SnipMode::Full)),
             _ => {}
+        }
+    }
+
+    /// Shift (square selection) or Ctrl (magnifier) went down or up.
+    fn modifier_changed(&mut self, hwnd: HWND) {
+        self.ctrl = key_down(K_CONTROL);
+        self.drag_to(hwnd);
+        self.update_loupe(hwnd);
+    }
+
+    /// Stretches the rectangle being dragged to the mouse; with Shift it stays square.
+    fn drag_to(&mut self, hwnd: HWND) {
+        if self.mode != SnipMode::Rect || !self.dragging {
+            return;
+        }
+        let c = self.client();
+        let mut p = (self.last_mouse.0.clamp(0, c.w), self.last_mouse.1.clamp(0, c.h));
+        if key_down(K_SHIFT) {
+            p = square_corner(self.anchor, p, c);
+        }
+        let new = Rect::from_points(self.anchor.0, self.anchor.1, p.0, p.1);
+        let old = std::mem::replace(&mut self.sel, new);
+        if old != new {
+            for r in changed_areas(old, new, self.border_width() + 2) {
+                self.invalidate(hwnd, r);
+            }
         }
     }
 
@@ -948,8 +1197,10 @@ impl Overlay {
 
     fn mouse_move(&mut self, hwnd: HWND, x: i32, y: i32) {
         // Spurious moves (windows appearing under a still pointer) must not undo keyboard work.
-        let moved = (x, y) != self.last_mouse;
+        let prev = self.last_mouse;
+        let moved = (x, y) != prev;
         self.last_mouse = (x, y);
+        self.ctrl = key_down(K_CONTROL);
         if moved {
             self.clear_kb(hwnd);
         } else if self.kb.is_some() || self.kb_win.is_some() {
@@ -961,12 +1212,13 @@ impl Overlay {
         let bw = self.border_width() + 2;
         match self.mode {
             SnipMode::Rect if self.dragging => {
-                let c = self.client();
-                let (x, y) = (x.clamp(0, c.w), y.clamp(0, c.h));
-                let new = Rect::from_points(self.anchor.0, self.anchor.1, x, y);
-                let dirty = self.sel.union(&new).inflate(bw);
-                self.sel = new;
-                self.invalidate(hwnd, dirty);
+                if key_down(K_SPACE) {
+                    // Space moves the whole selection: the first corner follows the mouse too.
+                    let c = self.client();
+                    self.anchor.0 = (self.anchor.0 + x - prev.0).clamp(0, c.w);
+                    self.anchor.1 = (self.anchor.1 + y - prev.1).clamp(0, c.h);
+                }
+                self.drag_to(hwnd);
             }
             SnipMode::Freeform if self.dragging => {
                 let p = (x as f32 + 0.5, y as f32 + 0.5);
@@ -993,9 +1245,11 @@ impl Overlay {
             }
             _ => {}
         }
+        self.update_loupe(hwnd);
     }
 
     fn mouse_down(&mut self, hwnd: HWND, x: i32, y: i32) {
+        self.last_mouse = (x, y);
         self.clear_kb(hwnd);
         unsafe { SetCapture(hwnd) };
         if let Some(b) = self.hit_toolbar(x, y) {
@@ -1013,6 +1267,7 @@ impl Overlay {
                 self.anchor = (x, y);
                 self.sel = Rect::default();
                 self.invalidate(hwnd, self.tb_rect);
+                self.update_loupe(hwnd);
             }
             SnipMode::Freeform => {
                 self.dragging = true;
@@ -1042,6 +1297,7 @@ impl Overlay {
                     self.finish_rect(hwnd, s);
                 } else {
                     self.sel = Rect::default();
+                    self.sync_loupe();
                     self.invalidate_all(hwnd);
                 }
             }
@@ -1099,12 +1355,25 @@ impl WindowProc for Overlay {
                 if self.dragging {
                     unsafe { ReleaseCapture() };
                     self.reset_selection();
+                    self.sync_loupe();
                     self.invalidate_all(hwnd);
                 }
                 Some(0)
             }
+            // Holding C copies the colour once (bit 30: the key was already down).
+            WM_KEYDOWN if wp as u32 == K_C && lp & (1 << 30) != 0 => Some(0),
             WM_KEYDOWN => {
                 self.key(hwnd, wp as u32);
+                Some(0)
+            }
+            WM_KEYUP if matches!(wp as u32, K_SHIFT | K_CONTROL) => {
+                self.modifier_changed(hwnd);
+                Some(0)
+            }
+            WM_TIMER if wp == TIMER_COPIED => {
+                unsafe { KillTimer(hwnd, TIMER_COPIED) };
+                self.copied = None;
+                self.refresh_label(hwnd);
                 Some(0)
             }
             WM_TIMER if wp == TIMER_TOOLTIP => {
@@ -1121,5 +1390,38 @@ impl WindowProc for Overlay {
             WM_DPICHANGED => Some(0),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_corner_follows_the_pointer_and_stays_inside() {
+        let area = Rect::new(0, 0, 100, 60);
+        assert_eq!(square_corner((10, 10), (30, 20), area), (30, 30));
+        assert_eq!(square_corner((50, 50), (45, 20), area), (20, 20));
+        assert_eq!(square_corner((50, 50), (90, 55), area), (60, 60));
+        assert_eq!(square_corner((50, 50), (50, 50), area), (50, 50));
+    }
+
+    #[test]
+    fn changed_areas_leave_out_what_stays_selected() {
+        let old = Rect::new(10, 10, 100, 80);
+        let new = Rect::new(10, 10, 104, 82);
+        let areas = changed_areas(old, new, 3);
+        let covered = |x: i32, y: i32| areas.iter().filter(|r| r.contains(x, y)).count();
+        for y in 0..100 {
+            for x in 0..130 {
+                let inside = |r: &Rect| r.contains(x, y);
+                let kept = inside(&old.intersect(&new).inflate(-1));
+                let touched = inside(&new.inflate(3)) && !kept;
+                assert_eq!(covered(x, y), usize::from(touched), "{x},{y}");
+            }
+        }
+        // Nothing in common: one area over both.
+        assert_eq!(changed_areas(Rect::default(), new, 3), [new.inflate(3)]);
+        assert!(changed_areas(Rect::default(), Rect::default(), 3).is_empty());
     }
 }

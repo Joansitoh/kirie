@@ -56,15 +56,23 @@ pub fn encode_png(img: &Image) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Saves using the format implied by the file extension.
+/// Saves using the format implied by the file extension. Waits for the same file to be written
+/// first when a background save of it is still running.
 pub fn save(img: &Image, path: &Path) -> io::Result<()> {
+    crate::output::wait_for(path);
+    save_as(img, path, Format::from_path(path))
+}
+
+/// Saves in `format`, whatever the extension of `path` says.
+pub fn save_as(img: &Image, path: &Path, format: Format) -> io::Result<()> {
     if img.is_empty() {
         return Err(other("empty image"));
     }
-    match Format::from_path(path) {
+    match format {
         Format::Png => {
-            let f = BufWriter::new(File::create(path)?);
-            write_png(img, f)
+            let mut f = BufWriter::new(File::create(path)?);
+            write_png(img, &mut f)?;
+            f.flush()
         }
         Format::Jpeg => {
             if img.width > 65535 || img.height > 65535 {

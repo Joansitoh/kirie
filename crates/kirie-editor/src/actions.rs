@@ -14,6 +14,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     HORZRES, LOGPIXELSX, SRCCOPY, VERTRES,
 };
 use windows_sys::Win32::Storage::Xps::{EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, PrintDlgW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
     OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW, PD_HIDEPRINTTOFILE, PD_NOPAGENUMS, PD_NOSELECTION,
@@ -201,6 +203,28 @@ pub fn reveal(owner: HWND, path: &Path) {
 /// Opens a folder in File Explorer.
 pub fn open_folder(owner: HWND, dir: &Path) {
     kirie_core::win::open_folder(owner, dir);
+}
+
+/// Text on the clipboard, if any.
+pub fn clipboard_text(owner: HWND) -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return None;
+        }
+        let mut out = None;
+        // The handle belongs to the clipboard: it is only read, never freed.
+        let h = GetClipboardData(CF_UNICODETEXT);
+        if !h.is_null() {
+            let p = GlobalLock(h) as *const u16;
+            if !p.is_null() {
+                out = Some(kirie_core::win::from_wide_ptr(p));
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        out.filter(|s| !s.is_empty())
+    }
 }
 
 /// First file of a `WM_DROPFILES` drop.

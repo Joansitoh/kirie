@@ -4,6 +4,7 @@ use kirie_core::i18n::{lang, Lang};
 
 pub struct AppStrings {
     pub tray_text: &'static str,
+    pub tray_repeat: &'static str,
     /// "{0}" is the version waiting to be installed.
     pub tray_update: &'static str,
     pub text_copied: &'static str,
@@ -24,6 +25,7 @@ pub struct AppStrings {
 
 static ES: AppStrings = AppStrings {
     tray_text: "Captura de texto",
+    tray_repeat: "Repetir la última zona",
     tray_update: "Reiniciar para actualizar a la versión {0}",
     text_copied: "Texto copiado en el portapapeles",
     text_copied_body: "Ya puede pegarlo donde quiera.",
@@ -43,6 +45,7 @@ static ES: AppStrings = AppStrings {
 
 static EN: AppStrings = AppStrings {
     tray_text: "Text capture",
+    tray_repeat: "Repeat last area",
     tray_update: "Restart to update to version {0}",
     text_copied: "Text copied to clipboard",
     text_copied_body: "It's ready to paste anywhere.",
