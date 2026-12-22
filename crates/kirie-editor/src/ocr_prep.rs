@@ -136,7 +136,7 @@ pub fn resize_smooth(img: &Image, tw: u32, th: u32) -> Image {
 /// Side of the grid cells used to group ink.
 const CELL: usize = 4;
 /// Luma step between neighbours that counts as ink.
-const EDGE: i32 = 28;
+const EDGE: u8 = 28;
 /// Heights a line of text can have.
 const TEXT_H: std::ops::RangeInclusive<i32> = 6..=64;
 /// Most pieces worth a second try (pictures have plenty of edges that are not text).
@@ -155,13 +155,16 @@ pub fn missed_text(img: &Image, words: &[RectF]) -> Vec<Rect> {
     }
     // Ink: sharp luma steps outside the known words.
     let mut ink = vec![false; w * h];
-    let lum: Vec<i32> = img.pixels.iter().map(|&p| luma(p)).collect();
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let right = x + 1 < w && (lum[i + 1] - lum[i]).abs() > EDGE;
-            let down = y + 1 < h && (lum[i + w] - lum[i]).abs() > EDGE;
-            ink[i] = right || down;
+    let lum: Vec<u8> = img.pixels.iter().map(|&p| luma(p) as u8).collect();
+    let step = |a: u8, b: u8| a.abs_diff(b) > EDGE;
+    for (y, (out, row)) in ink.chunks_exact_mut(w).zip(lum.chunks_exact(w)).enumerate() {
+        for ((o, a), b) in out.iter_mut().zip(row).zip(&row[1..]) {
+            *o = step(*a, *b);
+        }
+        if let Some(below) = lum.get((y + 1) * w..(y + 2) * w) {
+            for ((o, a), b) in out.iter_mut().zip(row).zip(below) {
+                *o |= step(*a, *b);
+            }
         }
     }
     let bounds = img.rect();
@@ -174,8 +177,10 @@ pub fn missed_text(img: &Image, words: &[RectF]) -> Vec<Rect> {
     }
     let (gw, gh) = (w.div_ceil(CELL), h.div_ceil(CELL));
     let mut on = vec![false; gw * gh];
-    for (i, _) in ink.iter().enumerate().filter(|(_, v)| **v) {
-        on[i / w / CELL * gw + i % w / CELL] = true;
+    for (y, row) in ink.chunks_exact(w).enumerate() {
+        for (cell, dots) in on[y / CELL * gw..].iter_mut().zip(row.chunks(CELL)) {
+            *cell |= dots.contains(&true);
+        }
     }
     // Letters and words of a line are up to three cells apart.
     for row in on.chunks_mut(gw) {

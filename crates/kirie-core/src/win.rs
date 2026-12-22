@@ -456,24 +456,25 @@ impl BackBuffer {
         }
     }
 
-    /// Makes sure the surface has at least the given size.
-    pub fn ensure(&mut self, w: i32, h: i32) {
+    /// Gives the surface this size. Returns `true` when it is a new one, with nothing drawn on it.
+    pub fn ensure(&mut self, w: i32, h: i32) -> bool {
         let (w, h) = (w.max(1), h.max(1));
         if w == self.w && h == self.h && !self.bmp.is_null() {
-            return;
+            return false;
         }
         self.release();
         let (bmp, bits) = create_dib(w, h);
         if bmp.is_null() || bits.is_null() {
             self.w = 0;
             self.h = 0;
-            return;
+            return true;
         }
         self.bmp = bmp;
         self.bits = bits;
         self.old = unsafe { SelectObject(self.dc, bmp) };
         self.w = w;
         self.h = h;
+        true
     }
 
     pub fn pixels(&mut self) -> &mut [u32] {

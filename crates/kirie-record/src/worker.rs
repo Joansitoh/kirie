@@ -1,9 +1,10 @@
-//! The recording thread: grabs the region with GDI at ~30 fps into one persistent bottom-up DIB,
-//! draws the mouse pointer on top and feeds the frames to the encoder with timestamps taken
-//! from a monotonic clock. Paused time is left out of the clock, so the video plays on
-//! seamlessly across a pause.
+//! The recording thread: grabs the region with GDI at ~30 fps into a persistent DIB, draws the
+//! mouse pointer on top and feeds the frames to the encoder with timestamps taken from a
+//! monotonic clock. Paused time is left out of the clock, so the video plays on seamlessly
+//! across a pause.
+//!
+//! While nothing moves on the screen there is nothing to encode: see [`Pace`].
 
-use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -11,13 +12,13 @@ use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kirie_core::win::bitmap_header;
+use kirie_core::win::create_dib;
 use kirie_core::{Image, Rect};
 use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_LITE, MF_VERSION};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SelectObject,
-    SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+    BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SelectObject, SetBrushOrgEx,
+    SetStretchBltMode, StretchBlt, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows_sys::Win32::System::Threading::{
@@ -109,17 +110,48 @@ pub fn run(job: Job) -> WorkerResult {
     result
 }
 
+/// Decides which frames are worth encoding.
+struct Pace {
+    /// Equal frames in a row, up to now.
+    still: u32,
+    /// When the last frame was encoded.
+    written: Option<i64>,
+}
+
+/// Equal frames encoded after a change (half a second): the first ones of a new picture are
+/// rough, and the encoder sharpens it with the next.
+const SETTLE: u32 = 15;
+/// A still picture is encoded again this often (0.5 s), so players can seek inside it.
+const KEEP: i64 = 5_000_000;
+
+impl Pace {
+    fn new() -> Pace {
+        Pace { still: 0, written: None }
+    }
+
+    /// `true` if the frame grabbed at `now` has to be encoded.
+    fn wants(&mut self, now: i64, unchanged: bool) -> bool {
+        self.still = if unchanged { self.still.saturating_add(1) } else { 0 };
+        let due = match self.written {
+            Some(t) => now - t >= KEEP,
+            None => true,
+        };
+        if self.still <= SETTLE || due {
+            self.written = Some(now);
+            return true;
+        }
+        false
+    }
+}
+
 fn record(job: &Job) -> WorkerResult {
-    let enc = match Encoder::create(&job.path, job.out_w, job.out_h) {
+    let mut enc = match Encoder::create(&job.path, job.out_w, job.out_h) {
         Ok(e) => e,
         Err(e) => return WorkerResult::Failed(e.message()),
     };
     let Some(mut grab) = Grabber::new(job.region, job.out_w as i32, job.out_h as i32, job.pointer) else {
         return WorkerResult::Failed("CreateDIBSection".into());
     };
-    if grab.frame().len() < enc.frame_bytes() {
-        return WorkerResult::Failed("frame size".into());
-    }
     let timer = Pacer::new();
     let shared = &job.shared;
     // Active time = `acc` + time since `seg_start` while running.
@@ -129,6 +161,7 @@ fn record(job: &Job) -> WorkerResult {
     let mut next: i64 = 0;
     let mut last: i64 = 0;
     let mut thumb: Option<Image> = None;
+    let mut pace = Pace::new();
     loop {
         match shared.cmd.load(Ordering::Acquire) {
             CMD_STOP => break,
@@ -158,8 +191,10 @@ fn record(job: &Job) -> WorkerResult {
         if thumb.is_none() {
             thumb = Some(grab.to_image());
         }
-        if let Err(e) = enc.write(grab.frame(), now, FRAME_100NS) {
-            return WorkerResult::Failed(e.message());
+        if pace.wants(now, grab.unchanged()) {
+            if let Err(e) = enc.write(grab.frame(), now, FRAME_100NS) {
+                return WorkerResult::Failed(e.message());
+            }
         }
         last = now;
         // Stay on the 30 fps grid; skip slots we fell behind on (timestamps stay real).
@@ -172,6 +207,11 @@ fn record(job: &Job) -> WorkerResult {
         grab.grab();
         thumb = Some(grab.to_image());
         if let Err(e) = enc.write(grab.frame(), 0, FRAME_100NS) {
+            return WorkerResult::Failed(e.message());
+        }
+    } else if pace.written.is_some_and(|t| t < last) {
+        // The video lasts until here, even if nothing moved at the end.
+        if let Err(e) = enc.write(grab.frame(), last, FRAME_100NS) {
             return WorkerResult::Failed(e.message());
         }
     }
@@ -223,13 +263,40 @@ impl Drop for Pacer {
     }
 }
 
-/// Persistent GDI capture surface for one region.
+/// A top-down 32-bit bitmap.
+struct Surface {
+    bmp: HBITMAP,
+    bits: *mut u32,
+}
+
+impl Surface {
+    fn new(w: i32, h: i32) -> Option<Surface> {
+        let (bmp, bits) = create_dib(w, h);
+        if bmp.is_null() {
+            return None;
+        }
+        let s = Surface { bmp, bits };
+        (!bits.is_null()).then_some(s)
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe { DeleteObject(self.bmp) };
+    }
+}
+
+/// Persistent GDI capture surface for one region. Frames go to two bitmaps in turns, so each
+/// can be compared with the one before without copying it.
 struct Grabber {
     screen: HDC,
     mem: HDC,
-    bmp: HBITMAP,
+    frames: [Surface; 2],
+    /// The one with the newest frame.
+    now: usize,
+    /// Frames grabbed, up to two.
+    grabbed: u8,
     old: HGDIOBJ,
-    bits: *mut u8,
     src: Rect,
     w: i32,
     h: i32,
@@ -241,34 +308,23 @@ struct Grabber {
 
 impl Grabber {
     fn new(src: Rect, w: i32, h: i32, pointer: bool) -> Option<Grabber> {
+        let frames = [Surface::new(w, h)?, Surface::new(w, h)?];
         unsafe {
             let screen = GetDC(null_mut());
             if screen.is_null() {
                 return None;
             }
             let mem = CreateCompatibleDC(screen);
-            let mut bmi: BITMAPINFO = zeroed();
-            bmi.bmiHeader = bitmap_header(w, h);
-            // Positive height: bottom-up rows, the layout Media Foundation expects for RGB32.
-            bmi.bmiHeader.biHeight = h;
-            let mut bits: *mut c_void = null_mut();
-            let bmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bmp.is_null() || bits.is_null() || mem.is_null() {
-                if !bmp.is_null() {
-                    DeleteObject(bmp);
-                }
-                if !mem.is_null() {
-                    DeleteDC(mem);
-                }
+            if mem.is_null() {
                 ReleaseDC(null_mut(), screen);
                 return None;
             }
-            let old = SelectObject(mem, bmp);
+            let old = SelectObject(mem, frames[0].bmp);
             if w != src.w || h != src.h {
                 SetStretchBltMode(mem, HALFTONE);
                 SetBrushOrgEx(mem, 0, 0, null_mut());
             }
-            Some(Grabber { screen, mem, bmp, old, bits: bits as *mut u8, src, w, h, pointer, cursor: None })
+            Some(Grabber { screen, mem, frames, now: 0, grabbed: 0, old, src, w, h, pointer, cursor: None })
         }
     }
 
@@ -279,7 +335,10 @@ impl Grabber {
     /// Copies the current screen contents of the region (plus the pointer, if wanted) into the DIB.
     fn grab(&mut self) {
         let s = self.src;
+        self.now ^= 1;
+        self.grabbed = (self.grabbed + 1).min(2);
         unsafe {
+            SelectObject(self.mem, self.frames[self.now].bmp);
             // No CAPTUREBLT: with it, every frame makes the real pointer flicker.
             if self.scaled() {
                 StretchBlt(self.mem, 0, 0, self.w, self.h, self.screen, s.x, s.y, s.w, s.h, SRCCOPY);
@@ -333,23 +392,24 @@ impl Grabber {
         DrawIconEx(self.mem, x, y, ci.hCursor, 0, 0, 0, null_mut(), DI_NORMAL);
     }
 
-    /// The bottom-up BGRX frame.
-    fn frame(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize) }
+    fn pixels(&self, i: usize) -> &[u32] {
+        unsafe { std::slice::from_raw_parts(self.frames[i].bits, (self.w * self.h) as usize) }
     }
 
-    /// Top-down, opaque copy of the current frame.
+    /// The newest frame, as top-down BGRX rows.
+    fn frame(&self) -> &[u32] {
+        self.pixels(self.now)
+    }
+
+    /// `true` when the newest frame is the same as the one before.
+    fn unchanged(&self) -> bool {
+        self.grabbed == 2 && self.pixels(0) == self.pixels(1)
+    }
+
+    /// Opaque copy of the current frame.
     fn to_image(&self) -> Image {
-        let (w, h) = (self.w as usize, self.h as usize);
-        let src = unsafe { std::slice::from_raw_parts(self.bits as *const u32, w * h) };
-        let mut img = Image::new(self.w as u32, self.h as u32);
-        for y in 0..h {
-            let s = &src[(h - 1 - y) * w..(h - y) * w];
-            for (d, p) in img.pixels[y * w..(y + 1) * w].iter_mut().zip(s) {
-                *d = *p | 0xFF00_0000;
-            }
-        }
-        img
+        let pixels = self.frame().iter().map(|p| p | 0xFF00_0000).collect();
+        Image { width: self.w as u32, height: self.h as u32, pixels }
     }
 }
 
@@ -357,7 +417,6 @@ impl Drop for Grabber {
     fn drop(&mut self) {
         unsafe {
             SelectObject(self.mem, self.old);
-            DeleteObject(self.bmp);
             DeleteDC(self.mem);
             ReleaseDC(null_mut(), self.screen);
         }
@@ -367,6 +426,22 @@ impl Drop for Grabber {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_screens_are_rarely_encoded() {
+        let mut p = Pace::new();
+        let mut times = Vec::new();
+        for i in 0..90i64 {
+            // Something moves in the first frame and in the one at 2 s.
+            if p.wants(i * FRAME_100NS, i != 0 && i != 60) {
+                times.push(i);
+            }
+        }
+        let settling: Vec<i64> = (0..=15).collect();
+        assert_eq!(times[..16], settling);
+        assert_eq!(times[16..19], [31, 47, 60]);
+        assert_eq!(times.len(), 16 + 2 + 16);
+    }
 
     #[test]
     fn hns_units() {

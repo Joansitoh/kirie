@@ -6,10 +6,10 @@
 //! [`take`].
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use kirie_core::{Color, Image};
+use kirie_core::{Color, Image, Rect};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
@@ -198,25 +198,12 @@ fn read_all(engine: &OcrEngine, flat: &Image) -> windows::core::Result<Vec<Line>
     let k = ocr_prep::prep_scale(flat.width, flat.height, max_dim);
     let mut lines = read(engine, flat, k, max_dim)?;
     let known: Vec<RectF> = lines.iter().flatten().map(|(_, r)| *r).collect();
-    for piece in ocr_prep::missed_text(flat, &known) {
-        let (part, (ox, oy)) = ocr_prep::cut_piece(flat, piece);
-        // What fails at one size often works at another.
-        for k in PIECE_SCALES {
-            let found = read(engine, &part, k, max_dim).unwrap_or_default();
-            let text: String = found.iter().flatten().map(|(t, _)| t.as_str()).collect();
-            if !ocr_prep::is_plausible(&text) {
-                continue;
-            }
-            for line in found {
-                let words = line
-                    .into_iter()
-                    .map(|(t, r)| (t, RectF::new(r.x + ox as f32, r.y + oy as f32, r.w, r.h)))
-                    // Neighbours that came along in the cut.
-                    .filter(|(_, r)| !known.iter().any(|q| q.contains(r.x + r.w / 2.0, r.y + r.h / 2.0, 0.0)))
-                    .collect();
-                textsel::insert_line(&mut lines, words);
-            }
-            break;
+    let pieces = ocr_prep::missed_text(flat, &known);
+    for found in retry_all(engine, flat, &pieces, max_dim) {
+        for line in found {
+            // Neighbours that came along in the cut.
+            let new = |r: &RectF| !known.iter().any(|q| q.contains(r.x + r.w / 2.0, r.y + r.h / 2.0, 0.0));
+            textsel::insert_line(&mut lines, line.into_iter().filter(|(_, r)| new(r)).collect());
         }
     }
     textsel::join_split_lines(&mut lines);
@@ -225,6 +212,56 @@ fn read_all(engine: &OcrEngine, flat: &Image) -> windows::core::Result<Vec<Line>
 
 /// Enlargements tried on a skipped piece of text.
 const PIECE_SCALES: [f64; 2] = [3.0, 2.0];
+
+/// Reads one skipped piece on its own. Boxes come back in `flat` pixels.
+fn retry(engine: &OcrEngine, flat: &Image, piece: Rect, max_dim: u32) -> Vec<Line> {
+    let (part, (ox, oy)) = ocr_prep::cut_piece(flat, piece);
+    // What fails at one size often works at another.
+    for k in PIECE_SCALES {
+        let mut found = read(engine, &part, k, max_dim).unwrap_or_default();
+        let text: String = found.iter().flatten().map(|(t, _)| t.as_str()).collect();
+        if ocr_prep::is_plausible(&text) {
+            for (_, r) in found.iter_mut().flatten() {
+                *r = RectF::new(r.x + ox as f32, r.y + oy as f32, r.w, r.h);
+            }
+            return found;
+        }
+    }
+    Vec::new()
+}
+
+/// Another engine for the same language.
+fn twin(engine: &OcrEngine) -> windows::core::Result<OcrEngine> {
+    OcrEngine::TryCreateFromLanguage(&engine.RecognizerLanguage()?)
+}
+
+/// Reads the skipped pieces, several at a time. The results keep the order of `pieces`.
+fn retry_all(engine: &OcrEngine, flat: &Image, pieces: &[Rect], max_dim: u32) -> Vec<Vec<Line>> {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let threads = cores.min(4).min(pieces.len());
+    if threads < 2 {
+        return pieces.iter().map(|p| retry(engine, flat, *p, max_dim)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(vec![Vec::new(); pieces.len()]);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                // An engine does one thing at a time: calls that overlap fail.
+                let Ok(engine) = twin(engine) else { return };
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(piece) = pieces.get(i) else { break };
+                    let found = retry(&engine, flat, *piece, max_dim);
+                    if let Ok(mut r) = results.lock() {
+                        r[i] = found;
+                    }
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_default()
+}
 
 /// One engine pass over `img` enlarged `k` times; boxes come back in `img` pixels.
 fn read(engine: &OcrEngine, img: &Image, k: f64, max_dim: u32) -> windows::core::Result<Vec<Line>> {
@@ -273,7 +310,7 @@ fn read(engine: &OcrEngine, img: &Image, k: f64, max_dim: u32) -> windows::core:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kirie_core::raster::{Canvas, Rect};
+    use kirie_core::raster::Canvas;
     use kirie_core::text::{Align, TextRenderer, NORMAL};
 
     /// Small light-on-dark interface text, the hardest usual case.
@@ -293,5 +330,24 @@ mod tests {
             // Server editions come without recognizers.
             other => eprintln!("text recognition is not available ({other:?}): skipped"),
         }
+    }
+
+    #[test]
+    fn reading_together_changes_nothing() {
+        let mut img = Image::filled(420, 300, Color::hex(0x202020));
+        let mut c = Canvas::new(&mut img.pixels, 420, 300);
+        let mut text = TextRenderer::new();
+        for i in 0..10 {
+            let line = format!("Folder number {i} saved correctly");
+            text.draw(&mut c, &line, Rect::new(10, 6 + 28 * i, 400, 22), 13, NORMAL, Color::WHITE, Align::Left);
+        }
+        let Ok(Some(engine)) = engine() else {
+            eprintln!("text recognition is not available: skipped");
+            return;
+        };
+        let pieces: Vec<Rect> = (0..10).map(|i| Rect::new(10, 6 + 28 * i, 300, 22)).collect();
+        let alone: Vec<_> = pieces.iter().map(|p| retry(&engine, &img, *p, 4096)).collect();
+        assert!(alone.iter().all(|l| !l.is_empty()));
+        assert_eq!(retry_all(&engine, &img, &pieces, 4096), alone);
     }
 }

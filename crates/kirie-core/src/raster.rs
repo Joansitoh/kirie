@@ -221,6 +221,43 @@ fn sd_round_rect(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
+/// Rounded rectangle, for shapes that treat its border and its inside differently.
+#[derive(Clone, Copy)]
+struct RoundRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    /// Corner radius, at most half of the shorter side.
+    r: f32,
+}
+
+impl RoundRect {
+    fn new(x: f32, y: f32, w: f32, h: f32, r: f32) -> RoundRect {
+        RoundRect { x, y, w, h, r: r.min(w / 2.0).min(h / 2.0).max(0.0) }
+    }
+
+    /// Signed distance to the outline (negative inside).
+    #[inline]
+    fn distance(&self, px: f32, py: f32) -> f32 {
+        let (hw, hh) = (self.w / 2.0, self.h / 2.0);
+        sd_round_rect(px, py, self.x + hw, self.y + hh, hw, hh, self.r)
+    }
+
+    /// Pixels `start..end` of row `y` that are at least `depth` inside, leaving out some near the
+    /// corners. Empty when `end <= start`.
+    fn inner_span(&self, y: i32, depth: f32) -> (i32, i32) {
+        let py = y as f32 + 0.5;
+        let from_edge = (py - self.y).min(self.y + self.h - py);
+        if from_edge < depth {
+            return (0, 0);
+        }
+        let corner = self.r.max(depth);
+        let dx = if from_edge >= corner { depth } else { corner };
+        ((self.x + dx - 0.5).ceil() as i32, (self.x + self.w - dx - 0.5).floor() as i32 + 1)
+    }
+}
+
 /// Distance from point to segment.
 #[inline]
 pub fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -251,6 +288,8 @@ pub struct Canvas<'a> {
     width: i32,
     height: i32,
     clip: Rect,
+    /// No clip reaches further than this.
+    limit: Rect,
 }
 
 impl<'a> Canvas<'a> {
@@ -268,6 +307,7 @@ impl<'a> Canvas<'a> {
             width,
             height,
             clip: Rect::new(ox, oy, width, height),
+            limit: Rect::new(ox, oy, width, height),
         }
     }
 
@@ -280,11 +320,18 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn set_clip(&mut self, r: Rect) {
-        self.clip = r.intersect(&self.bounds());
+        self.clip = r.intersect(&self.limit);
     }
 
     pub fn reset_clip(&mut self) {
-        self.clip = self.bounds();
+        self.clip = self.limit;
+    }
+
+    /// Restricts all further drawing to `r`, whatever clips are set later. For repainting a
+    /// part of a surface that keeps the rest.
+    pub fn set_limit(&mut self, r: Rect) {
+        self.limit = r.intersect(&self.bounds());
+        self.clip = self.clip.intersect(&self.limit);
     }
 
     pub fn pixels(&mut self) -> &mut [u32] {
@@ -375,18 +422,52 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Like [`Canvas::fill_cov`] for shapes made from a rounded rectangle: at least `depth`
+    /// inside of it the coverage is `inner`, so only the border needs `cov`.
+    fn fill_rounded(
+        &mut self,
+        rr: RoundRect,
+        bbox: Rect,
+        depth: f32,
+        inner: f32,
+        color: Color,
+        cov: impl Fn(f32) -> f32,
+    ) {
+        let b = bbox.intersect(&self.clip);
+        if b.is_empty() {
+            return;
+        }
+        let src = color.premul();
+        let solid = if inner >= 1.0 { src } else { scale(src, (inner * 255.0 + 0.5) as u32) };
+        for y in b.y..b.bottom() {
+            let py = y as f32 + 0.5;
+            let (a, e) = rr.inner_span(y, depth);
+            let a = a.clamp(b.x, b.right());
+            let e = e.clamp(a, b.right());
+            for x in (b.x..a).chain(e..b.right()) {
+                self.blend_cov(x, y, src, cov(rr.distance(x as f32 + 0.5, py)));
+            }
+            if solid != 0 && e > a {
+                let i = self.idx(a, y);
+                let row = &mut self.px[i..i + (e - a) as usize];
+                if solid >> 24 == 255 {
+                    row.fill(solid);
+                } else {
+                    row.iter_mut().for_each(|p| *p = over(*p, solid));
+                }
+            }
+        }
+    }
+
     pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
-        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
-        self.fill_cov(bbox_f(x, y, x + w, y + h), color, |px, py| {
-            cov_from_sd(sd_round_rect(px, py, cx, cy, hw, hh, r))
-        });
+        let rr = RoundRect::new(x, y, w, h, r);
+        self.fill_rounded(rr, bbox_f(x, y, x + w, y + h), 0.51, 1.0, color, cov_from_sd);
     }
 
     /// Stroke drawn on the inside of the rounded rectangle.
     pub fn stroke_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, color: Color) {
-        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
-        self.fill_cov(bbox_f(x, y, x + w, y + h), color, |px, py| {
-            let d = sd_round_rect(px, py, cx, cy, hw, hh, r);
+        let rr = RoundRect::new(x, y, w, h, r);
+        self.fill_rounded(rr, bbox_f(x, y, x + w, y + h), t.max(0.0) + 0.51, 0.0, color, |d| {
             cov_from_sd(d) - cov_from_sd(d + t)
         });
     }
@@ -417,17 +498,12 @@ impl<'a> Canvas<'a> {
         if spread <= 0.0 {
             return;
         }
-        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let a = alpha as f32 / 255.0;
-        let color = Color::BLACK;
-        self.fill_cov(bbox_f(x - spread, y - spread, x + w + spread, y + h + spread), color, |px, py| {
-            let d = sd_round_rect(px, py, cx, cy, hw, hh, r);
-            if d <= 0.0 {
-                a
-            } else {
-                let t = 1.0 - (d / spread).min(1.0);
-                a * t * t
-            }
+        let rr = RoundRect::new(x, y, w, h, r);
+        let bbox = bbox_f(x - spread, y - spread, x + w + spread, y + h + spread);
+        self.fill_rounded(rr, bbox, 0.01, a, Color::BLACK, |d| {
+            let t = 1.0 - (d.max(0.0) / spread).min(1.0);
+            a * t * t
         });
     }
 
@@ -524,6 +600,11 @@ impl Mask {
 
     /// Accumulates coverage for the area `bbox`, returning the touched rectangle.
     pub fn apply(&mut self, bbox: Rect, cov: impl Fn(f32, f32) -> f32) -> Rect {
+        self.apply_spans(bbox, |_| (i32::MIN, i32::MAX), cov)
+    }
+
+    /// Like [`Mask::apply`] when only the pixels `span(y)` (start, end) of each row can be covered.
+    fn apply_spans(&mut self, bbox: Rect, span: impl Fn(i32) -> (i32, i32), cov: impl Fn(f32, f32) -> f32) -> Rect {
         let r = bbox.intersect(&self.rect);
         if r.is_empty() {
             return r;
@@ -531,7 +612,8 @@ impl Mask {
         for y in r.y..r.bottom() {
             let py = y as f32 + 0.5;
             let row = ((y - self.rect.y) * self.rect.w) as usize;
-            for x in r.x..r.right() {
+            let (a, b) = span(y);
+            for x in r.x.max(a)..r.right().min(b) {
                 let c = cov(x as f32 + 0.5, py);
                 if c > 0.0 {
                     let v = (c.min(1.0) * 255.0 + 0.5) as u8;
@@ -547,7 +629,19 @@ impl Mask {
 
     pub fn capsule(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> Rect {
         let bb = bbox_f(x0, y0, x1, y1).inflate(radius.ceil() as i32 + 1);
-        self.apply(bb, |px, py| cov_from_sd(seg_dist(px, py, x0, y0, x1, y1) - radius))
+        // A long slanted line covers little of its bounding box: only visit the pixels close to
+        // the infinite line through it.
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let slope = dx / dy;
+        let reach = (radius + 1.5) * (1.0 + slope * slope).sqrt();
+        let span = |y: i32| {
+            if !reach.is_finite() {
+                return (i32::MIN, i32::MAX);
+            }
+            let x = x0 + (y as f32 + 0.5 - y0) * slope;
+            ((x - reach).floor() as i32, (x + reach).ceil() as i32)
+        };
+        self.apply_spans(bb, span, |px, py| cov_from_sd(seg_dist(px, py, x0, y0, x1, y1) - radius))
     }
 
     /// Flat, chisel-like segment (rectangle tip) used by the highlighter.
@@ -591,8 +685,20 @@ impl Mask {
     }
 
     pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) -> Rect {
-        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
-        self.apply(bbox_f(x, y, x + w, y + h), |px, py| cov_from_sd(sd_round_rect(px, py, cx, cy, hw, hh, r)))
+        let rr = RoundRect::new(x, y, w, h, r);
+        let b = bbox_f(x, y, x + w, y + h).intersect(&self.rect);
+        for y in b.y..b.bottom() {
+            // The inside is plain; only the border needs its coverage worked out.
+            let (a, e) = rr.inner_span(y, 0.51);
+            let a = a.clamp(b.x, b.right());
+            let e = e.clamp(a, b.right());
+            let row = Rect::new(b.x, y, a - b.x, 1);
+            self.apply(row, |px, py| cov_from_sd(rr.distance(px, py)));
+            self.apply(Rect::new(e, y, b.right() - e, 1), |px, py| cov_from_sd(rr.distance(px, py)));
+            let i = ((y - self.rect.y) * self.rect.w - self.rect.x) as isize;
+            self.data[(i + a as isize) as usize..(i + e as isize) as usize].fill(255);
+        }
+        b
     }
 
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, t: f32) -> Rect {
@@ -681,6 +787,74 @@ mod tests {
         assert_eq!(a.union(&b), Rect::new(0, 0, 15, 15));
         assert!(a.contains(9, 9));
         assert!(!a.contains(10, 10));
+    }
+
+    /// The quick paths for the inside of shapes must not change a single pixel.
+    #[test]
+    fn rounded_shapes_match_their_definition() {
+        let color = Color::argb(0xC0, 0x20, 0x90, 0xF0);
+        for (x, y, w, h, r) in [
+            (5.0, 4.0, 40.0, 30.0, 6.0),
+            (3.3, 7.6, 41.5, 12.2, 9.0),
+            (2.5, 2.5, 50.0, 40.0, 0.0),
+            (9.0, 9.0, 3.0, 2.0, 5.0),
+        ] {
+            let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+            let sd = |px: f32, py: f32| sd_round_rect(px, py, cx, cy, hw, hh, r);
+            for color in [color, color.with_alpha(255)] {
+                let mut want = vec![0xFF80_4020u32; 60 * 50];
+                let mut got = want.clone();
+                Canvas::new(&mut want, 60, 50)
+                    .fill_cov(bbox_f(x, y, x + w, y + h), color, |a, b| cov_from_sd(sd(a, b)));
+                Canvas::new(&mut got, 60, 50).fill_round_rect(x, y, w, h, r, color);
+                assert!(want == got, "fill {x} {y} {w} {h} {r}");
+                Canvas::new(&mut want, 60, 50).fill_cov(bbox_f(x, y, x + w, y + h), color, |a, b| {
+                    cov_from_sd(sd(a, b)) - cov_from_sd(sd(a, b) + 1.5)
+                });
+                Canvas::new(&mut got, 60, 50).stroke_round_rect(x, y, w, h, r, 1.5, color);
+                assert!(want == got, "stroke {x} {y} {w} {h} {r}");
+            }
+            let mut want = Mask::new(Rect::new(1, 2, 57, 44));
+            let mut got = want.clone();
+            want.apply(bbox_f(x, y, x + w, y + h), |a, b| cov_from_sd(sd(a, b)));
+            got.fill_round_rect(x, y, w, h, r);
+            assert!(want.data == got.data, "mask {x} {y} {w} {h} {r}");
+        }
+    }
+
+    #[test]
+    fn slanted_lines_match_their_definition() {
+        let lines = [
+            (5.0, 5.0, 90.0, 60.0),
+            (90.0, 8.0, 10.0, 70.0),
+            (5.0, 40.0, 95.0, 40.0),
+            (50.0, 5.0, 50.0, 75.0),
+            (3.0, 40.0, 97.0, 41.0),
+            (30.0, 30.0, 30.0, 30.0),
+            (60.0, 5.0, 60.4, 70.0),
+        ];
+        for (x0, y0, x1, y1) in lines {
+            for radius in [0.5, 2.0, 7.3] {
+                let mut want = Mask::new(Rect::new(0, 0, 100, 80));
+                let mut got = want.clone();
+                want.apply(want.rect, |px, py| cov_from_sd(seg_dist(px, py, x0, y0, x1, y1) - radius));
+                got.capsule(x0, y0, x1, y1, radius);
+                assert!(want.data == got.data, "{x0} {y0} {x1} {y1} {radius}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_outlasts_every_clip() {
+        let mut px = vec![0u32; 100];
+        let mut c = Canvas::new(&mut px, 10, 10);
+        c.set_limit(Rect::new(2, 2, 3, 3));
+        c.fill_rect(Rect::new(0, 0, 10, 10), Color::WHITE);
+        c.set_clip(Rect::new(0, 0, 10, 10));
+        c.fill_rect(Rect::new(0, 0, 10, 10), Color::WHITE);
+        c.reset_clip();
+        c.clear(Color::WHITE);
+        assert_eq!(px.iter().filter(|p| **p != 0).count(), 9);
     }
 
     #[test]

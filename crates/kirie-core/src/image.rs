@@ -121,37 +121,7 @@ impl Image {
 
     /// Area-average resize (good quality for downscaling).
     pub fn resize_box(&self, tw: u32, th: u32) -> Image {
-        let mut out = Image::new(tw, th);
-        if self.is_empty() || out.is_empty() {
-            return out;
-        }
-        let fx = self.width as f32 / tw as f32;
-        let fy = self.height as f32 / th as f32;
-        // Source span of output pixel `i`, along either axis.
-        let span = |i: u32, f: f32, len: u32| -> (usize, usize) {
-            let a = ((i as f32 * f) as u32).min(len - 1);
-            let b = (((i + 1) as f32 * f).ceil() as u32).clamp(a + 1, len);
-            (a as usize, b as usize)
-        };
-        let cols: Vec<(usize, usize)> = (0..tw).map(|x| span(x, fx, self.width)).collect();
-        let w = self.width as usize;
-        for (ty, dst) in out.pixels.chunks_exact_mut(tw as usize).enumerate() {
-            let (y0, y1) = span(ty as u32, fy, self.height);
-            for (d, &(x0, x1)) in dst.iter_mut().zip(&cols) {
-                let (mut a, mut r, mut g, mut b) = (0u32, 0u32, 0u32, 0u32);
-                for y in y0..y1 {
-                    for &p in &self.pixels[y * w + x0..y * w + x1] {
-                        a += p >> 24;
-                        r += (p >> 16) & 0xFF;
-                        g += (p >> 8) & 0xFF;
-                        b += p & 0xFF;
-                    }
-                }
-                let n = ((y1 - y0) * (x1 - x0)) as u32;
-                *d = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
-            }
-        }
-        out
+        crate::scale::resize(self, tw, th)
     }
 
     /// Draws a solid border of `thickness` pixels along the inside edge of the image.
