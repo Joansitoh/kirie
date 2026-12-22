@@ -19,7 +19,7 @@ use kirie_core::win::{
     class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
-use kirie_core::{appname, clipboard, encode, paths, update, Color, Image, Rect, SnipMode};
+use kirie_core::{appname, encode, output, paths, update, Color, Image, Rect, SnipMode};
 use kirie_overlay::{Options, Outcome};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
@@ -45,11 +45,13 @@ pub const WM_HOOK_TEXT: u32 = WM_APP + 5;
 const WM_TEXT_DONE: u32 = WM_APP + 6;
 /// The update check changed state; posted by its thread so the open pages repaint.
 const WM_UPDATE: u32 = WM_APP + 7;
+pub const WM_HOOK_REPEAT: u32 = WM_APP + 8;
 
 const HOTKEY_SNIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
 const HOTKEY_TEXT: i32 = 3;
 const HOTKEY_PRTSC: i32 = 4;
+const HOTKEY_REPEAT: i32 = 5;
 const TIMER_DELAY: usize = 10;
 const TIMER_THEME: usize = 11;
 const TIMER_UPDATE: usize = 12;
@@ -71,6 +73,8 @@ pub enum Command {
     Open,
     Background,
     Snip(Option<SnipMode>),
+    /// Capture the last area again.
+    Repeat,
     Record,
     /// Snip an area and copy its text.
     Text,
@@ -88,6 +92,7 @@ impl Command {
             "settings" => Command::Settings,
             "open" => Command::Open,
             "snip" => Command::Snip(None),
+            "snip=last" => Command::Repeat,
             "record" => Command::Record,
             "text" => Command::Text,
             "snip=rect" => Command::Snip(Some(SnipMode::Rect)),
@@ -105,6 +110,7 @@ impl Command {
             Command::Settings => "settings".into(),
             Command::Record => "record".into(),
             Command::Text => "text".into(),
+            Command::Repeat => "snip=last".into(),
             Command::Snip(None) => "snip".into(),
             Command::Snip(Some(m)) => format!(
                 "snip={}",
@@ -208,6 +214,7 @@ const MENU_QUIT: u32 = 4;
 const MENU_RECORD: u32 = 5;
 const MENU_TEXT: u32 = 6;
 const MENU_UPDATE: u32 = 7;
+const MENU_REPEAT: u32 = 8;
 const RECORD_RED: Color = Color::hex(0xE81123);
 
 fn tray_menu(hwnd: HWND) {
@@ -223,6 +230,10 @@ fn tray_menu(hwnd: HWND) {
         MenuItem::new(MENU_NEW, s.tray_new.split('\t').next().unwrap_or(s.tray_new))
             .icon(Icon::Scissors)
             .shortcut(&keys(cur.hotkey_win_shift_s, cur.snip_keys)),
+        MenuItem::new(MENU_REPEAT, strings::s().tray_repeat)
+            .icon(Icon::SnipRect)
+            .shortcut(&keys(cur.hotkey_repeat, cur.repeat_keys))
+            .enabled(last_area(&cur).is_some()),
         MenuItem::new(MENU_RECORD, kirie_record::strings::s().tray_record)
             .swatch(RECORD_RED)
             .shortcut(&keys(cur.hotkey_record, cur.record_keys)),
@@ -239,6 +250,7 @@ fn tray_menu(hwnd: HWND) {
     let anchor = Rect::new(pt.x, pt.y, 1, 1);
     match show_menu(hwnd, anchor, items, current_palette(), dpi_of(hwnd)) {
         Some(MENU_NEW) => request_snip(Source::Shortcut, None, 0),
+        Some(MENU_REPEAT) => request_repeat(),
         Some(MENU_RECORD) => request_record(Source::Shortcut),
         Some(MENU_TEXT) => request_text(),
         Some(MENU_OPEN) => open_main(),
@@ -293,12 +305,17 @@ impl WindowProc for Host {
                     HOTKEY_SNIP | HOTKEY_PRTSC => defer(|| request_snip(Source::Shortcut, None, 0)),
                     HOTKEY_RECORD => defer(|| request_record(Source::Shortcut)),
                     HOTKEY_TEXT => defer(request_text),
+                    HOTKEY_REPEAT => defer(request_repeat),
                     _ => {}
                 }
                 Some(0)
             }
             WM_HOOK_TEXT => {
                 defer(request_text);
+                Some(0)
+            }
+            WM_HOOK_REPEAT => {
+                defer(request_repeat);
                 Some(0)
             }
             WM_UPDATE => {
@@ -395,6 +412,7 @@ fn bindings(s: &Settings) -> Vec<Binding> {
     add(s.hotkey_win_shift_s, s.snip_keys, HOTKEY_SNIP, WM_HOOK_SNIP);
     add(s.hotkey_record, s.record_keys, HOTKEY_RECORD, WM_HOOK_RECORD);
     add(s.hotkey_text, s.text_keys, HOTKEY_TEXT, WM_HOOK_TEXT);
+    add(s.hotkey_repeat, s.repeat_keys, HOTKEY_REPEAT, WM_HOOK_REPEAT);
     add(s.hotkey_print_screen, Hotkey::new(0, VK_SNAPSHOT), HOTKEY_PRTSC, WM_HOOK_SNIP);
     out
 }
@@ -525,7 +543,10 @@ pub fn run(cmd: Command) -> i32 {
         },
     });
     execute(cmd);
-    run_message_loop()
+    let code = run_message_loop();
+    // A snip taken right before quitting may still be on its way to the clipboard or the disk.
+    output::wait_all();
+    code
 }
 
 pub fn execute(cmd: Command) {
@@ -536,6 +557,7 @@ pub fn execute(cmd: Command) {
         Command::Snip(mode) => request_snip(Source::Shortcut, mode, 0),
         Command::Record => request_record(Source::Shortcut),
         Command::Text => request_text(),
+        Command::Repeat => request_repeat(),
         Command::File(path) if kirie_editor::is_video(&path) => {
             kirie_editor::open_video(path, true);
         }
@@ -580,6 +602,46 @@ pub fn request_snip(source: Source, mode: Option<SnipMode>, delay: u32) {
         return;
     }
     run_snip(source, mode, Kind::Snip);
+}
+
+/// The rectangle "repeat last area" captures: the last one, cut to the monitors connected now.
+fn last_area(s: &Settings) -> Option<Rect> {
+    clamp_area(s.last_area?, kirie_capture::virtual_screen())
+}
+
+/// The part of `area` inside `screen`, unless nothing useful is left.
+fn clamp_area(area: Rect, screen: Rect) -> Option<Rect> {
+    let r = area.intersect(&screen);
+    (r.w >= 2 && r.h >= 2).then_some(r)
+}
+
+/// Captures the area of the last area or window snip again, without the overlay. The first
+/// time, when there is none, it is a normal area snip.
+pub fn request_repeat() {
+    if SNIPPING.with(|s| s.get()) {
+        return;
+    }
+    if kirie_record::is_active() {
+        kirie_record::focus();
+        return;
+    }
+    let s = settings::current();
+    let Some(rect) = last_area(&s) else {
+        run_snip(Source::Shortcut, Some(SnipMode::Rect), Kind::Snip);
+        return;
+    };
+    toast::hide();
+    // Wait for the screen without the card (or the tray menu this came from).
+    unsafe { DwmFlush() };
+    paths::set_capture_app(if s.name_pattern == NamePattern::WithApp { appname::foreground_app() } else { None });
+    let Some(mut image) = kirie_capture::capture(rect) else { return };
+    if s.shot_pointer {
+        if let Some(p) = kirie_capture::pointer_over(&image, (rect.x, rect.y)) {
+            p.paste(&mut image, (rect.x, rect.y));
+        }
+    }
+    LAST_SNIP_RECT.with(|r| r.set(Some(rect)));
+    deliver(image, None);
 }
 
 /// Text capture: an area snip whose text (not the image) ends up on the clipboard.
@@ -664,7 +726,12 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
     let record = kind == Kind::Record;
     let text = kind == Kind::Text;
     SNIPPING.with(|s| s.set(true));
+    let card = toast::is_showing();
     toast::hide();
+    if card {
+        // The card must be off the screen before it is captured.
+        unsafe { DwmFlush() };
+    }
     let editor = match source {
         Source::Editor(h) => Some(h as HWND),
         Source::Shortcut => None,
@@ -685,6 +752,7 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
         record,
         // Not for text capture: a pointer over the words would only get in the OCR's way.
         pointer: s.shot_pointer && !text,
+        magnifier: s.magnifier,
     };
     let outcome = kirie_overlay::select(&opts);
     SNIPPING.with(|s| s.set(false));
@@ -713,9 +781,14 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
             kirie_editor::extract_text(host(), WM_TEXT_DONE, image);
         }
         Outcome::Captured { image, mode, rect } => {
-            if mode != SnipMode::Full {
-                settings::update(|s| s.mode = mode);
-            }
+            settings::update(|s| {
+                if mode != SnipMode::Full {
+                    s.mode = mode;
+                }
+                if matches!(mode, SnipMode::Rect | SnipMode::Window) {
+                    s.last_area = Some(rect);
+                }
+            });
             LAST_SNIP_RECT.with(|r| r.set(Some(rect)));
             deliver(image, editor);
         }
@@ -756,14 +829,15 @@ fn recording_done(outcome: kirie_record::Outcome) {
     }
 }
 
-/// Post-processing shared by every snip.
+/// Post-processing shared by every snip. Compressing, copying and saving happen in the
+/// background, so the card or the editor comes up at once.
 fn deliver(image: Image, editor: Option<HWND>) {
     let s = settings::current();
     let image = if s.outline { image.with_border(s.outline_width, s.outline_color) } else { image };
-    if s.auto_copy {
-        clipboard::copy_image(host(), &image);
+    let saved = s.auto_save.then(auto_save_path);
+    if s.auto_copy || saved.is_some() {
+        output::deliver(host(), image.clone(), s.auto_copy, saved.clone());
     }
-    let saved = if s.auto_save { auto_save(&image) } else { None };
     match editor {
         Some(h) if !s.multiple_windows => {
             restore_after_capture(h);
@@ -795,23 +869,14 @@ fn open_from_toast(image: Image, path: Option<PathBuf>) {
     }
 }
 
-/// Saves a snip to the screenshots folder with the configured name, format and subfolder.
-fn auto_save(image: &Image) -> Option<PathBuf> {
+/// File for the snip being saved: the screenshots folder with the configured name, format and
+/// subfolder.
+fn auto_save_path() -> PathBuf {
     let ext = settings::current().shot_format.extension();
     let stem = paths::auto_name(t().file_prefix);
     let path = paths::unique_path(&paths::auto_save_dir(paths::Media::Screenshot), &stem, ext);
-    let saved = match encode::save(image, &path) {
-        Ok(()) => Some(path),
-        // A custom folder that stopped accepting files: use the default one.
-        Err(_) => {
-            let path = paths::unique_path(&paths::default_dir(paths::Media::Screenshot), &stem, ext);
-            encode::save(image, &path).ok().map(|_| path)
-        }
-    };
-    if let Some(p) = &saved {
-        paths::mark_auto_saved(p);
-    }
-    saved
+    paths::mark_auto_saved(&path);
+    path
 }
 
 /// Pins a snip on screen: where it was captured when it is the last snip, else at the cursor.
@@ -821,4 +886,49 @@ pub fn pin_snip(image: Image) {
         .filter(|r| r.w == image.width as i32 && r.h == image.height as i32)
         .map(|r| (r.x, r.y));
     kirie_editor::pin(image, origin);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_survive_forwarding() {
+        for cmd in [
+            Command::Open,
+            Command::Background,
+            Command::Settings,
+            Command::Record,
+            Command::Text,
+            Command::Repeat,
+            Command::Snip(None),
+            Command::Snip(Some(SnipMode::Freeform)),
+            Command::File(PathBuf::from(r"C:\shots\one.png")),
+        ] {
+            assert_eq!(Command::parse(&[cmd.encode()]), cmd);
+        }
+        assert_eq!(Command::parse(&["--snip=last".to_string()]), Command::Repeat);
+    }
+
+    #[test]
+    fn last_area_follows_the_monitors() {
+        let screen = Rect::new(-1920, 0, 3840, 1080);
+        let r = Rect::new(-100, 50, 300, 200);
+        assert_eq!(clamp_area(r, screen), Some(r));
+        // The monitor on the left was unplugged.
+        assert_eq!(clamp_area(r, Rect::new(0, 0, 1920, 1080)), Some(Rect::new(0, 50, 200, 200)));
+        assert_eq!(clamp_area(Rect::new(-1000, 0, 300, 200), Rect::new(0, 0, 1920, 1080)), None);
+    }
+
+    #[test]
+    fn repeat_shortcut_is_bound_only_when_on() {
+        let mut s = Settings::default();
+        assert!(!bindings(&s).iter().any(|b| b.id == HOTKEY_REPEAT));
+        s.hotkey_repeat = true;
+        assert!(bindings(&s).iter().any(|b| b.id == HOTKEY_REPEAT && b.key == settings::DEFAULT_REPEAT_KEYS));
+        // A combination already in use is not fired twice.
+        s.hotkey_win_shift_s = true;
+        s.repeat_keys = s.snip_keys;
+        assert!(!bindings(&s).iter().any(|b| b.id == HOTKEY_REPEAT));
+    }
 }

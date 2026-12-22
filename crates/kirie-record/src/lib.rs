@@ -10,12 +10,14 @@
 //!   animated GIF or a lighter MP4.
 
 pub mod decoder;
+pub mod edit;
 mod encoder;
 pub mod export;
 pub mod playback;
 pub mod scale;
 mod session;
 pub mod strings;
+pub mod strip;
 mod worker;
 
 use std::mem::{size_of, zeroed};

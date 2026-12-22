@@ -14,6 +14,16 @@ pub enum Glyph {
     TextActions,
     CopyText,
     Redact,
+    /// Capital T (text tool).
+    Text,
+    /// A box behind a T (text background).
+    TextBox,
+    /// A circled 1 (numbered steps).
+    Step,
+    /// Chequered square (pixelate).
+    Mosaic,
+    /// Eyedropper (pick a colour from the image).
+    Dropper,
     /// Still camera (snip half of the capture switch).
     Camera,
     /// Video camera (recording half of the capture switch).
@@ -104,6 +114,32 @@ fn shape(g: Glyph, p: &mut Pen) {
             p.rr(1.5, 2.5, 13.0, 11.0, 1.8);
             p.fill(4.0, 5.0, 8.0, 2.5, 0.6);
             p.fill(4.0, 9.0, 5.5, 2.5, 0.6);
+        }
+        Glyph::Text => {
+            p.poly(&[(2.8, 5.0), (2.8, 2.8), (13.2, 2.8), (13.2, 5.0)], false);
+            p.l(8.0, 2.8, 8.0, 13.2);
+            p.l(6.0, 13.2, 10.0, 13.2);
+        }
+        Glyph::TextBox => {
+            p.rr(1.5, 1.5, 13.0, 13.0, 2.2);
+            p.l(5.0, 5.0, 11.0, 5.0);
+            p.l(8.0, 5.0, 8.0, 11.5);
+        }
+        Glyph::Step => {
+            p.ellipse(8.0, 8.0, 6.3, 6.3);
+            p.poly(&[(6.4, 6.4), (8.3, 4.9), (8.3, 11.2)], false);
+        }
+        Glyph::Mosaic => {
+            p.rr(1.75, 1.75, 12.5, 12.5, 1.5);
+            for (x, y) in [(4.0, 4.0), (9.3, 4.0), (6.65, 6.65), (4.0, 9.3), (9.3, 9.3)] {
+                p.fill(x, y, 2.65, 2.65, 0.2);
+            }
+        }
+        Glyph::Dropper => {
+            p.poly(&[(8.2, 5.0), (3.0, 10.2), (2.2, 13.8), (5.8, 13.0), (11.0, 7.8)], false);
+            p.l(7.0, 3.8, 12.2, 9.0);
+            p.poly(&[(9.6, 6.4), (12.6, 3.4)], false);
+            p.fill(11.0, 2.0, 3.2, 3.2, 1.4);
         }
         Glyph::Camera => {
             p.rr(1.5, 4.0, 13.0, 9.5, 2.0);

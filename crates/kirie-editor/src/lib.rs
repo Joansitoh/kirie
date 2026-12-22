@@ -6,12 +6,14 @@ mod flyout;
 mod glyphs;
 mod guides;
 mod ocr;
+mod ocr_prep;
 mod pin;
 mod qr;
 mod redact;
 mod settings_page;
 mod share;
 mod strings;
+mod textmark;
 mod textsel;
 mod video;
 mod window;
@@ -173,7 +175,7 @@ pub fn take_text() -> Option<TextCapture> {
 
 /// Puts text on the clipboard.
 pub fn copy_text(owner: HWND, text: &str) -> bool {
-    ocr::copy_text(owner, text)
+    kirie_core::clipboard::copy_text(owner, text)
 }
 
 /// Opens `image` in an editor (a new one, or the last one unless `new_window`) with text

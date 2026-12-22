@@ -48,7 +48,8 @@ impl Image {
     }
 
     pub fn has_transparency(&self) -> bool {
-        self.pixels.iter().any(|p| p >> 24 != 255)
+        // ANDing a block of pixels keeps the loop free of branches, so it vectorizes.
+        self.pixels.chunks(4096).any(|c| c.iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255)
     }
 
     /// Composites the image over an opaque background colour.
@@ -59,8 +60,8 @@ impl Image {
 
     /// Straight-alpha RGBA bytes.
     pub fn to_rgba8(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.pixels.len() * 4);
-        for &p in &self.pixels {
+        let mut out = vec![0u8; self.pixels.len() * 4];
+        for (d, &p) in out.chunks_exact_mut(4).zip(&self.pixels) {
             let a = p >> 24;
             let (mut r, mut g, mut b) = ((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF);
             if a != 255 && a != 0 {
@@ -68,7 +69,10 @@ impl Image {
                 g = (g * 255 + a / 2) / a;
                 b = (b * 255 + a / 2) / a;
             }
-            out.extend_from_slice(&[r.min(255) as u8, g.min(255) as u8, b.min(255) as u8, a as u8]);
+            d[0] = r.min(255) as u8;
+            d[1] = g.min(255) as u8;
+            d[2] = b.min(255) as u8;
+            d[3] = a as u8;
         }
         out
     }
@@ -76,10 +80,12 @@ impl Image {
     /// RGB bytes after compositing over `bg`.
     pub fn to_rgb8(&self, bg: Color) -> Vec<u8> {
         let b = bg.with_alpha(255).premul();
-        let mut out = Vec::with_capacity(self.pixels.len() * 3);
-        for &p in &self.pixels {
+        let mut out = vec![0u8; self.pixels.len() * 3];
+        for (d, &p) in out.chunks_exact_mut(3).zip(&self.pixels) {
             let q = over(b, p);
-            out.extend_from_slice(&[(q >> 16) as u8, (q >> 8) as u8, q as u8]);
+            d[0] = (q >> 16) as u8;
+            d[1] = (q >> 8) as u8;
+            d[2] = q as u8;
         }
         out
     }
@@ -116,27 +122,33 @@ impl Image {
     /// Area-average resize (good quality for downscaling).
     pub fn resize_box(&self, tw: u32, th: u32) -> Image {
         let mut out = Image::new(tw, th);
+        if self.is_empty() || out.is_empty() {
+            return out;
+        }
         let fx = self.width as f32 / tw as f32;
         let fy = self.height as f32 / th as f32;
-        for ty in 0..th {
-            let y0 = (ty as f32 * fy) as u32;
-            let y1 = (((ty + 1) as f32 * fy).ceil() as u32).clamp(y0 + 1, self.height);
-            for tx in 0..tw {
-                let x0 = (tx as f32 * fx) as u32;
-                let x1 = (((tx + 1) as f32 * fx).ceil() as u32).clamp(x0 + 1, self.width);
-                let (mut a, mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+        // Source span of output pixel `i`, along either axis.
+        let span = |i: u32, f: f32, len: u32| -> (usize, usize) {
+            let a = ((i as f32 * f) as u32).min(len - 1);
+            let b = (((i + 1) as f32 * f).ceil() as u32).clamp(a + 1, len);
+            (a as usize, b as usize)
+        };
+        let cols: Vec<(usize, usize)> = (0..tw).map(|x| span(x, fx, self.width)).collect();
+        let w = self.width as usize;
+        for (ty, dst) in out.pixels.chunks_exact_mut(tw as usize).enumerate() {
+            let (y0, y1) = span(ty as u32, fy, self.height);
+            for (d, &(x0, x1)) in dst.iter_mut().zip(&cols) {
+                let (mut a, mut r, mut g, mut b) = (0u32, 0u32, 0u32, 0u32);
                 for y in y0..y1 {
-                    for x in x0..x1 {
-                        let p = self.get(x, y);
+                    for &p in &self.pixels[y * w + x0..y * w + x1] {
                         a += p >> 24;
                         r += (p >> 16) & 0xFF;
                         g += (p >> 8) & 0xFF;
                         b += p & 0xFF;
-                        n += 1;
                     }
                 }
-                let n = n.max(1);
-                out.pixels[(ty * tw + tx) as usize] = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+                let n = ((y1 - y0) * (x1 - x0)) as u32;
+                *d = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
             }
         }
         out
@@ -150,16 +162,15 @@ impl Image {
             return out;
         }
         let c = color.with_alpha(255).premul();
-        let (w, h) = (self.width, self.height);
-        for y in 0..h {
-            for x in 0..w {
-                if x < t || y < t || x >= w - t || y >= h - t {
-                    let i = (y * w + x) as usize;
-                    // Only paint visible pixels so freeform snips keep their shape.
-                    if out.pixels[i] >> 24 != 0 {
-                        out.pixels[i] = c;
-                    }
-                }
+        // Only visible pixels are painted, so freeform snips keep their shape.
+        let paint = |px: &mut [u32]| px.iter_mut().filter(|p| **p >> 24 != 0).for_each(|p| *p = c);
+        let (w, h, t) = (self.width as usize, self.height as usize, t as usize);
+        for (y, row) in out.pixels.chunks_exact_mut(w).enumerate() {
+            if y < t || y >= h - t {
+                paint(row);
+            } else {
+                paint(&mut row[..t]);
+                paint(&mut row[w - t..]);
             }
         }
         out
@@ -182,6 +193,45 @@ mod tests {
         let img = Image::filled(2, 1, Color::hex(0x336699));
         let back = Image::from_rgba8(2, 1, &img.to_rgba8());
         assert_eq!(img, back);
+    }
+
+    #[test]
+    fn transparency_is_found_anywhere() {
+        let mut img = Image::filled(100, 100, Color::WHITE);
+        assert!(!img.has_transparency());
+        img.pixels[9_999] = 0xFE00_0000;
+        assert!(img.has_transparency());
+        assert!(!Image::default().has_transparency());
+    }
+
+    #[test]
+    fn byte_exports() {
+        let mut img = Image::filled(2, 1, Color::hex(0x336699));
+        img.pixels[1] = 0x8040_0000; // half-transparent red, premultiplied
+        assert_eq!(img.to_rgba8(), [0x33, 0x66, 0x99, 255, 128, 0, 0, 128]);
+        assert_eq!(img.to_rgb8(Color::BLACK), [0x33, 0x66, 0x99, 64, 0, 0]);
+    }
+
+    #[test]
+    fn border_only_touches_the_edge() {
+        let mut img = Image::filled(5, 5, Color::WHITE);
+        img.pixels[0] = 0;
+        let out = img.with_border(1, Color::BLACK);
+        assert_eq!(out.pixels[0], 0, "cut-out pixels stay transparent");
+        assert_eq!(out.pixels.iter().filter(|p| **p == 0xFF00_0000).count(), 15);
+        assert_eq!(out.get(1, 1), 0xFFFF_FFFF);
+        assert_eq!(out.get(4, 2), 0xFF00_0000);
+    }
+
+    #[test]
+    fn box_resize_averages() {
+        let mut img = Image::filled(4, 2, Color::BLACK);
+        for i in [0, 1, 4, 5] {
+            img.pixels[i] = 0xFFFF_FFFF;
+        }
+        assert_eq!(img.resize_box(2, 1).pixels, [0xFFFF_FFFF, 0xFF00_0000]);
+        assert_eq!(img.resize_box(8, 4).get(3, 3), 0xFFFF_FFFF);
+        assert!(Image::default().resize_box(3, 3).pixels.iter().all(|p| *p == 0));
     }
 
     #[test]

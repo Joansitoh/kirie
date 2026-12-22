@@ -220,13 +220,15 @@ pub fn is_auto_saved(path: &Path) -> bool {
     AUTO_SAVED.with(|list| list.borrow().iter().any(|p| p == path))
 }
 
-/// First non-existing `dir\stem.ext`, `dir\stem (2).ext`, ...
+/// First free `dir\stem.ext`, `dir\stem (2).ext`, ...: neither on disk nor about to be written
+/// by [`crate::output`].
 pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let free = |p: &PathBuf| !crate::output::is_pending(p) && !p.exists();
     let first = dir.join(format!("{stem}.{ext}"));
-    if !first.exists() {
+    if free(&first) {
         return first;
     }
-    (2..10_000).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(|p| !p.exists()).unwrap_or(first)
+    (2..10_000).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(free).unwrap_or(first)
 }
 
 #[cfg(test)]

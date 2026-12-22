@@ -1,6 +1,7 @@
 //! Recognized text (words with boxes in image coordinates) and word-range selection.
 //!
-//! Everything here is plain data and pure logic; the OCR engine lives in `ocr.rs`.
+//! Everything here is plain data and pure logic; the OCR engine lives in `ocr.rs` and the image
+//! preparation in `ocr_prep.rs`.
 
 use std::ops::{Range, RangeInclusive};
 
@@ -72,12 +73,102 @@ pub struct Word {
     pub line: usize,
 }
 
+/// A line as the engine returns it: words with their boxes.
+pub type Line = Vec<(String, RectF)>;
+
+fn line_box(line: &Line) -> Option<RectF> {
+    line.iter().map(|(_, r)| *r).reduce(|a, b| a.union(&b))
+}
+
+/// `true` when two boxes are on the same line of text: each one's middle is at the height of the
+/// other.
+fn same_row(a: &RectF, b: &RectF) -> bool {
+    let (ca, cb) = (a.center().1, b.center().1);
+    ca > b.y && ca < b.bottom() && cb > a.y && cb < a.bottom()
+}
+
+fn sort_by_x(line: &mut Line) {
+    line.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+}
+
+/// Adds a line found later: to the line it is part of, or before the first one below it.
+pub fn insert_line(lines: &mut Vec<Line>, words: Line) {
+    let Some(b) = line_box(&words) else { return };
+    let part_of = lines.iter().position(|l| {
+        line_box(l).is_some_and(|a| {
+            let gap = (b.x - a.right()).max(a.x - b.right());
+            same_row(&a, &b) && gap < a.h.max(b.h) * 2.0
+        })
+    });
+    if let Some(i) = part_of {
+        lines[i].extend(words);
+        sort_by_x(&mut lines[i]);
+        return;
+    }
+    // Lines in another column do not count.
+    let below = lines.iter().position(|l| {
+        line_box(l).is_some_and(|a| a.center().1 > b.center().1 && a.x < b.right() && b.x < a.right())
+    });
+    lines.insert(below.unwrap_or(lines.len()), words);
+}
+
+/// The engine splits a line at wide spaces ("Subtotal: 87,45    Shipping: 4,99"): puts the parts
+/// that follow each other closely back together. Far apart ones are columns and stay split.
+pub fn join_split_lines(lines: &mut Vec<Line>) {
+    let mut i = 0;
+    while i < lines.len() {
+        let next = line_box(&lines[i]).and_then(|a| {
+            (0..lines.len()).filter(|&j| j != i).find(|&j| {
+                line_box(&lines[j]).is_some_and(|b| {
+                    let gap = b.x - a.right();
+                    same_row(&a, &b) && gap > -a.h * 0.5 && gap < a.h.max(b.h) * 1.5
+                })
+            })
+        });
+        let Some(j) = next else {
+            i += 1;
+            continue;
+        };
+        let more = lines.remove(j);
+        if j < i {
+            i -= 1;
+        }
+        lines[i].extend(more);
+        sort_by_x(&mut lines[i]);
+    }
+}
+
 /// OCR output in reading order: lines as the engine returned them, words left to right.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OcrText {
     pub words: Vec<Word>,
     /// Word index range of each line.
     pub lines: Vec<Range<usize>>,
+    /// Character width when the text is in a fixed-width font (code, a terminal): spaces and
+    /// indentation are then kept.
+    pub mono: Option<f32>,
+}
+
+/// Width of a character if the words come from a fixed-width font. In one, width divided by
+/// length is nearly the same for every word; in the others it varies more than twice as much.
+fn mono_advance(words: &[Word]) -> Option<f32> {
+    let mut adv: Vec<f32> = words
+        .iter()
+        .filter_map(|w| {
+            let n = w.text.chars().count();
+            (n >= 4).then(|| w.rect.w / n as f32)
+        })
+        .collect();
+    if adv.len() < 6 {
+        return None;
+    }
+    let median = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let m = median(&mut adv);
+    let mut dev: Vec<f32> = adv.iter().map(|a| (a - m).abs()).collect();
+    (m > 0.0 && median(&mut dev) / m < 0.035).then_some(m)
 }
 
 impl OcrText {
@@ -97,6 +188,7 @@ impl OcrText {
                 out.lines.push(start..out.words.len());
             }
         }
+        out.mono = mono_advance(&out.words);
         out
     }
 
@@ -147,24 +239,101 @@ impl OcrText {
     }
 
     /// Text of a word range in reading order: words joined by spaces, lines by newlines. Words
-    /// for which `skip` returns `true` (e.g. hidden under a redaction) are left out.
+    /// for which `skip` returns `true` (e.g. hidden under a redaction) are left out. Text in a
+    /// fixed-width font keeps its indentation and alignment.
     pub fn text_of(&self, range: RangeInclusive<usize>, skip: impl Fn(&Word) -> bool) -> String {
+        let words: Vec<&Word> = range.map_while(|i| self.words.get(i)).filter(|w| !skip(w)).collect();
+        // Left edge the indentation is measured from.
+        let left = words.iter().map(|w| w.rect.x).fold(f32::MAX, f32::min);
         let mut out = String::new();
-        let mut last_line: Option<usize> = None;
-        for i in range {
-            let Some(w) = self.words.get(i) else { break };
-            if skip(w) {
-                continue;
+        let mut last: Option<&Word> = None;
+        for w in words {
+            let same = last.filter(|l| l.line == w.line);
+            if last.is_some() && same.is_none() {
+                out.push('\n');
             }
-            match last_line {
-                Some(l) if l == w.line => out.push(' '),
-                Some(_) => out.push('\n'),
-                None => {}
-            }
+            let spaces = match (same, self.mono) {
+                // Boxes hug the letters, so gaps look a little wider than they are.
+                (Some(l), Some(adv)) => (((w.rect.x - l.rect.right()) / adv + 0.15) as usize).clamp(1, 200),
+                (Some(_), None) => 1,
+                (None, Some(adv)) => (((w.rect.x - left) / adv).round() as usize).min(200),
+                (None, None) => 0,
+            };
+            out.push_str(&" ".repeat(spaces));
             out.push_str(&w.text);
-            last_line = Some(w.line);
+            last = Some(w);
         }
         out
+    }
+
+    /// The words of `range` as a table: cells separated by tabs, rows by newlines, ready to paste
+    /// into a spreadsheet. `None` when they are not laid out in columns.
+    pub fn table_of(&self, range: RangeInclusive<usize>, skip: impl Fn(&Word) -> bool) -> Option<String> {
+        let mut words: Vec<&Word> = range.map_while(|i| self.words.get(i)).filter(|w| !skip(w)).collect();
+        words.sort_by(|a, b| a.rect.center().1.total_cmp(&b.rect.center().1));
+        // Rows, top to bottom; each one is split into cells at wide gaps.
+        let mut rows: Vec<(RectF, Vec<&Word>)> = Vec::new();
+        for w in words {
+            match rows.last_mut() {
+                Some((r, row)) if same_row(r, &w.rect) => row.push(w),
+                _ => rows.push((w.rect, vec![w])),
+            }
+        }
+        let rows: Vec<Vec<(RectF, String)>> = rows
+            .into_iter()
+            .map(|(_, mut row)| {
+                row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+                let mut cells: Vec<(RectF, String)> = Vec::new();
+                for w in row {
+                    match cells.last_mut() {
+                        Some((r, text)) if w.rect.x - r.right() < r.h.max(w.rect.h) * 0.9 => {
+                            *r = r.union(&w.rect);
+                            text.push(' ');
+                            text.push_str(&w.text);
+                        }
+                        _ => cells.push((w.rect, w.text.clone())),
+                    }
+                }
+                cells
+            })
+            .collect();
+        if rows.iter().filter(|r| r.len() >= 2).count() < 2 {
+            return None;
+        }
+        // Columns: cells of different rows that overlap sideways. Titles across the whole table
+        // (rows of one cell) would join every column, so they only take part afterwards.
+        let mut cols: Vec<(f32, f32)> = Vec::new();
+        for (r, _) in rows.iter().filter(|r| r.len() >= 2).flatten() {
+            let mut span = (r.x, r.right());
+            cols.retain(|c| {
+                let apart = c.1 <= span.0 || c.0 >= span.1;
+                if !apart {
+                    span = (span.0.min(c.0), span.1.max(c.1));
+                }
+                apart
+            });
+            cols.push(span);
+        }
+        cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if cols.len() < 2 {
+            return None;
+        }
+        let mut out = String::new();
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let mut line = vec![String::new(); cols.len()];
+            for (r, text) in row {
+                let c = cols.iter().position(|c| r.x < c.1).unwrap_or(cols.len() - 1);
+                if !line[c].is_empty() {
+                    line[c].push(' ');
+                }
+                line[c].push_str(text);
+            }
+            out.push_str(line.join("\t").trim_end_matches('\t'));
+        }
+        Some(out)
     }
 
     /// One box per line covering the words of `range` on that line.
@@ -249,5 +418,65 @@ mod tests {
         assert_eq!(b, vec![RectF::new(40.0, 0.0, 70.0, 10.0), RectF::new(0.0, 20.0, 30.0, 10.0)]);
         assert!(covered(&t.words[1].rect, &[Rect::new(38, 0, 40, 12)]));
         assert!(!covered(&t.words[0].rect, &[Rect::new(38, 0, 40, 12)]));
+    }
+
+    fn at(t: &str, x: f32, y: f32, w: f32) -> (String, RectF) {
+        (t.to_string(), RectF::new(x, y, w, 10.0))
+    }
+
+    #[test]
+    fn late_lines_go_where_they_belong() {
+        let mut l = vec![vec![at("one", 0.0, 0.0, 30.0)], vec![at("three", 0.0, 40.0, 50.0)]];
+        insert_line(&mut l, vec![at("two", 0.0, 20.0, 30.0)]);
+        insert_line(&mut l, vec![at("zero", 0.0, 60.0, 30.0)]);
+        // The start of a line that was only read in part.
+        insert_line(&mut l, vec![at("is", 35.0, 1.0, 10.0)]);
+        insert_line(&mut l, Vec::new());
+        let t = OcrText::from_lines(l);
+        assert_eq!(t.text_of(0..=9, |_| false), "one is\ntwo\nthree\nzero");
+    }
+
+    #[test]
+    fn close_parts_are_joined_and_columns_are_not() {
+        let mut l = vec![
+            vec![at("total:", 0.0, 0.0, 40.0)],
+            vec![at("left", 0.0, 20.0, 30.0)],
+            vec![at("87", 52.0, 0.0, 12.0)],
+            vec![at("right", 200.0, 20.0, 30.0)],
+        ];
+        join_split_lines(&mut l);
+        assert_eq!(l.len(), 3);
+        assert_eq!(OcrText::from_lines(l).text_of(0..=9, |_| false), "total: 87\nleft\nright");
+    }
+
+    #[test]
+    fn code_keeps_its_indentation() {
+        // 7 px per character; boxes hug the letters.
+        let m = |t: &str, col: usize, y: f32| at(t, col as f32 * 7.0 + 0.5, y, t.len() as f32 * 7.0 - 1.0);
+        let t = OcrText::from_lines(vec![
+            vec![m("while", 0, 0.0), m("ready", 6, 0.0)],
+            vec![m("first", 4, 16.0), m("second", 11, 16.0)],
+            vec![m("return", 8, 32.0), m("value", 15, 32.0)],
+        ]);
+        assert!(t.mono.is_some());
+        assert_eq!(t.text_of(0..=5, |_| false), "while ready\n    first  second\n        return value");
+        // One line on its own starts at its first word.
+        assert_eq!(t.text_of(4..=5, |_| false), "return value");
+        assert!(sample().mono.is_none());
+    }
+
+    #[test]
+    fn tables_become_tab_separated() {
+        let t = OcrText::from_lines(vec![
+            vec![at("Orders", 0.0, 0.0, 40.0), at("2026", 45.0, 0.0, 30.0)],
+            vec![at("Item", 0.0, 20.0, 25.0)],
+            vec![at("Desk", 0.0, 40.0, 25.0), at("lamp", 29.0, 40.0, 25.0)],
+            vec![at("Price", 100.0, 20.0, 30.0)],
+            vec![at("12,50", 102.0, 40.0, 30.0), at("€", 135.0, 40.0, 6.0)],
+            vec![at("9,00", 104.0, 60.0, 25.0)],
+        ]);
+        let table = t.table_of(0..=99, |_| false);
+        assert_eq!(table.as_deref(), Some("Orders 2026\nItem\tPrice\nDesk lamp\t12,50 €\n\t9,00"));
+        assert_eq!(sample().table_of(0..=4, |_| false), None);
     }
 }

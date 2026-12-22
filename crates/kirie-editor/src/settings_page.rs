@@ -124,6 +124,8 @@ enum Key {
     HkPrt,
     HkRec,
     HkText,
+    HkRepeat,
+    Magnifier,
     Startup,
     Monthly,
     SaveEdits,
@@ -146,6 +148,8 @@ impl Key {
             Key::HkPrt => &mut s.hotkey_print_screen,
             Key::HkRec => &mut s.hotkey_record,
             Key::HkText => &mut s.hotkey_text,
+            Key::HkRepeat => &mut s.hotkey_repeat,
+            Key::Magnifier => &mut s.magnifier,
             Key::Startup => &mut s.start_with_windows,
             Key::Monthly => &mut s.monthly_folders,
             Key::SaveEdits => &mut s.save_edits,
@@ -161,23 +165,24 @@ impl Key {
     }
 }
 
-/// Expandable cards.
 /// An action with a customizable shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Snip,
     Record,
     Text,
+    Repeat,
 }
 
 impl Action {
-    const ALL: [Action; 3] = [Action::Snip, Action::Record, Action::Text];
+    const ALL: [Action; 4] = [Action::Snip, Action::Record, Action::Text, Action::Repeat];
 
     fn keys(self, s: &Settings) -> Hotkey {
         match self {
             Action::Snip => s.snip_keys,
             Action::Record => s.record_keys,
             Action::Text => s.text_keys,
+            Action::Repeat => s.repeat_keys,
         }
     }
 
@@ -186,6 +191,7 @@ impl Action {
             Action::Snip => s.snip_keys = k,
             Action::Record => s.record_keys = k,
             Action::Text => s.text_keys = k,
+            Action::Repeat => s.repeat_keys = k,
         }
     }
 
@@ -194,6 +200,7 @@ impl Action {
             Action::Snip => settings::DEFAULT_SNIP_KEYS,
             Action::Record => settings::DEFAULT_RECORD_KEYS,
             Action::Text => settings::DEFAULT_TEXT_KEYS,
+            Action::Repeat => settings::DEFAULT_REPEAT_KEYS,
         }
     }
 
@@ -202,6 +209,7 @@ impl Action {
             Action::Snip => s.hotkey_win_shift_s,
             Action::Record => s.hotkey_record,
             Action::Text => s.hotkey_text,
+            Action::Repeat => s.hotkey_repeat,
         }
     }
 
@@ -211,6 +219,7 @@ impl Action {
             Action::Snip => es.action_snip,
             Action::Record => es.action_record,
             Action::Text => es.action_text,
+            Action::Repeat => t().action_repeat,
         }
     }
 }
@@ -242,6 +251,7 @@ fn keys_rect(card: Rect, width: i32, dpi: u32) -> Rect {
     Rect::new(right - width, card.y + (card.h - h) / 2, width, h)
 }
 
+/// Expandable cards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exp {
     Shots,
@@ -923,6 +933,7 @@ impl SettingsPage {
         b.toggle_card(s.ask_save, "", Key::AskSave);
         b.toggle_card(s.multi_windows, s.multi_windows_desc, Key::Multi);
         b.toggle_card(es.shot_pointer, es.shot_pointer_desc, Key::ShotPointer);
+        b.toggle_card(s.magnifier, s.magnifier_desc, Key::Magnifier);
         b.card(s.outline, "", Some(Key::Outline), Some(Exp::Outline));
         if is_open(Exp::Outline) {
             b.outline();
@@ -955,6 +966,7 @@ impl SettingsPage {
         b.keys_card(es.keys_snip, es.keys_snip_desc, Key::HkWin, Action::Snip, keys_w[0]);
         b.keys_card(es.keys_record, es.keys_record_desc, Key::HkRec, Action::Record, keys_w[1]);
         b.keys_card(es.keys_text, es.keys_text_desc, Key::HkText, Action::Text, keys_w[2]);
+        b.keys_card(s.hk_repeat, s.hk_repeat_desc, Key::HkRepeat, Action::Repeat, keys_w[3]);
         b.toggle_card(s.hk_prt, s.hk_prt_desc, Key::HkPrt);
         b.toggle_card(s.startup, s.startup_desc, Key::Startup);
         b.toggle_card(es.auto_update, es.auto_update_desc, Key::AutoUpdate);

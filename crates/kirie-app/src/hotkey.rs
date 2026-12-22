@@ -49,17 +49,16 @@ pub struct Binding {
     pub msg: u32,
 }
 
-const SLOTS: usize = 4;
+const SLOTS: usize = 5;
 /// Highest `RegisterHotKey` id Kirie uses (ids are 1..=SLOTS).
 const MAX_ID: i32 = SLOTS as i32;
 
 static HOOK: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static TARGET: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 /// Hooked shortcuts: `mods << 16 | vk` (0 = free slot) and the message to post.
-static SLOT_KEY: [AtomicU32; SLOTS] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
-static SLOT_MSG: [AtomicU32; SLOTS] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
-static SLOT_HELD: [AtomicBool; SLOTS] =
-    [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static SLOT_KEY: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+static SLOT_MSG: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+static SLOT_HELD: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
 /// Window recording a shortcut (null when not recording) and the key it swallowed.
 static CAPTURE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static CAPTURE_HELD: AtomicU32 = AtomicU32::new(0);
@@ -222,7 +221,7 @@ fn update_hook() {
     }
 }
 
-/// (Re)configures the global shortcuts for the host window. `bindings` ids must be 1..=4.
+/// (Re)configures the global shortcuts for the host window. `bindings` ids must be 1..=[`SLOTS`].
 pub fn configure(host: HWND, bindings: &[Binding]) {
     TARGET.store(host as *mut c_void, Ordering::Relaxed);
     for id in 1..=MAX_ID {

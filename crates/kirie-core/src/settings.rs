@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::hotkey::{Hotkey, SHIFT, WIN};
 use crate::i18n::LangSetting;
-use crate::raster::Color;
+use crate::raster::{Color, Rect};
 use crate::theme::ThemeMode;
 
 /// How a snip is selected.
@@ -150,6 +150,8 @@ impl GifQuality {
 pub const DEFAULT_SNIP_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'S' as u16);
 pub const DEFAULT_RECORD_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'R' as u16);
 pub const DEFAULT_TEXT_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'T' as u16);
+/// "A" for area and again; Windows gives the combination no use. Off until the user turns it on.
+pub const DEFAULT_REPEAT_KEYS: Hotkey = Hotkey::new(WIN | SHIFT, b'A' as u16);
 
 /// Valid delays (seconds), in the order shown in menus.
 pub const DELAYS: [u32; 4] = [0, 3, 5, 10];
@@ -163,12 +165,20 @@ pub struct Settings {
     pub hotkey_record: bool,
     /// The text capture shortcut ([`Settings::text_keys`]) is on.
     pub hotkey_text: bool,
+    /// The "repeat last area" shortcut ([`Settings::repeat_keys`]) is on.
+    pub hotkey_repeat: bool,
     /// Starts a snip (default `Win+Shift+S`).
     pub snip_keys: Hotkey,
     /// Starts a screen recording (default `Win+Shift+R`).
     pub record_keys: Hotkey,
     /// Snips an area and copies its text instead of the image (default `Win+Shift+T`).
     pub text_keys: Hotkey,
+    /// Captures [`Settings::last_area`] again without the overlay (default `Win+Shift+A`).
+    pub repeat_keys: Hotkey,
+    /// Screen rectangle of the last area or window snip.
+    pub last_area: Option<Rect>,
+    /// The overlay shows the magnifier next to the mouse pointer too, not only for the keyboard.
+    pub magnifier: bool,
     /// Recordings go straight to `Videos\Screen Recordings`; otherwise Kirie asks where.
     pub record_auto_save: bool,
     /// Format "Copy" uses for recordings.
@@ -220,9 +230,13 @@ impl Default for Settings {
             hotkey_print_screen: false,
             hotkey_record: true,
             hotkey_text: true,
+            hotkey_repeat: false,
             snip_keys: DEFAULT_SNIP_KEYS,
             record_keys: DEFAULT_RECORD_KEYS,
             text_keys: DEFAULT_TEXT_KEYS,
+            repeat_keys: DEFAULT_REPEAT_KEYS,
+            last_area: None,
+            magnifier: false,
             record_auto_save: true,
             video_copy: VideoCopy::Gif,
             gif_quality: GifQuality::Balanced,
@@ -273,6 +287,20 @@ fn b(v: bool) -> &'static str {
     }
 }
 
+/// `x,y,w,h`.
+fn rect_config(r: Rect) -> String {
+    format!("{},{},{},{}", r.x, r.y, r.w, r.h)
+}
+
+/// Reads [`rect_config`] output; `None` for anything else, or an empty rectangle.
+fn parse_rect(v: &str) -> Option<Rect> {
+    let n = v.split(',').map(|p| p.trim().parse::<i32>()).collect::<Result<Vec<_>, _>>().ok()?;
+    match n[..] {
+        [x, y, w, h] if w > 0 && h > 0 => Some(Rect::new(x, y, w, h)),
+        _ => None,
+    }
+}
+
 impl Settings {
     /// `%APPDATA%\Kirie`.
     pub fn dir() -> PathBuf {
@@ -305,9 +333,13 @@ impl Settings {
                 "hotkey_print_screen" => s.hotkey_print_screen = parse_bool(v).unwrap_or(s.hotkey_print_screen),
                 "hotkey_record" => s.hotkey_record = parse_bool(v).unwrap_or(s.hotkey_record),
                 "hotkey_text" => s.hotkey_text = parse_bool(v).unwrap_or(s.hotkey_text),
+                "hotkey_repeat" => s.hotkey_repeat = parse_bool(v).unwrap_or(s.hotkey_repeat),
                 "snip_keys" => s.snip_keys = Hotkey::parse(v).unwrap_or(s.snip_keys),
                 "record_keys" => s.record_keys = Hotkey::parse(v).unwrap_or(s.record_keys),
                 "text_keys" => s.text_keys = Hotkey::parse(v).unwrap_or(s.text_keys),
+                "repeat_keys" => s.repeat_keys = Hotkey::parse(v).unwrap_or(s.repeat_keys),
+                "last_area" => s.last_area = parse_rect(v),
+                "magnifier" => s.magnifier = parse_bool(v).unwrap_or(s.magnifier),
                 "record_auto_save" => s.record_auto_save = parse_bool(v).unwrap_or(s.record_auto_save),
                 "video_copy" => s.video_copy = VideoCopy::parse(v).unwrap_or(s.video_copy),
                 "gif_quality" => s.gif_quality = GifQuality::parse(v).unwrap_or(s.gif_quality),
@@ -382,9 +414,13 @@ impl Settings {
         kv("hotkey_print_screen", b(self.hotkey_print_screen));
         kv("hotkey_record", b(self.hotkey_record));
         kv("hotkey_text", b(self.hotkey_text));
+        kv("hotkey_repeat", b(self.hotkey_repeat));
         kv("snip_keys", &self.snip_keys.to_config());
         kv("record_keys", &self.record_keys.to_config());
         kv("text_keys", &self.text_keys.to_config());
+        kv("repeat_keys", &self.repeat_keys.to_config());
+        kv("last_area", &self.last_area.map(rect_config).unwrap_or_default());
+        kv("magnifier", b(self.magnifier));
         kv("record_auto_save", b(self.record_auto_save));
         kv("video_copy", self.video_copy.key());
         kv("gif_quality", self.gif_quality.key());
@@ -493,7 +529,23 @@ mod tests {
         s.record_pointer = false;
         s.auto_update = false;
         s.setup_asked = true;
+        s.hotkey_repeat = true;
+        s.repeat_keys = Hotkey::new(crate::hotkey::CTRL | SHIFT, b'Q' as u16);
+        s.last_area = Some(Rect::new(-1920, 40, 640, 480));
+        s.magnifier = true;
         assert_eq!(Settings::parse(&s.serialize()), s);
+    }
+
+    #[test]
+    fn repeat_and_magnifier_are_opt_in() {
+        let s = Settings::parse("");
+        assert!(!s.hotkey_repeat && !s.magnifier);
+        assert_eq!(s.repeat_keys, DEFAULT_REPEAT_KEYS);
+        assert_eq!(s.last_area, None);
+        for bad in ["", "1,2,3", "1,2,3,4,5", "1,2,0,4", "a,b,c,d"] {
+            assert_eq!(parse_rect(bad), None, "{bad}");
+        }
+        assert_eq!(parse_rect("-5, 6, 7, 8"), Some(Rect::new(-5, 6, 7, 8)));
     }
 
     #[test]

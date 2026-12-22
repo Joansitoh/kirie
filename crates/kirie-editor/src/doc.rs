@@ -1,10 +1,12 @@
-//! Editable document: a base bitmap plus vector marks (ink strokes, shapes and redaction boxes),
-//! with undo/redo.
+//! Editable document: a base bitmap plus vector marks (ink strokes, shapes, text, numbered steps,
+//! mosaics and redaction boxes), with undo/redo.
 
 use std::f32::consts::PI;
 
 use kirie_core::raster::{multiply, over, scale, seg_dist, Mask};
 use kirie_core::{Color, Image, Rect};
+
+use crate::textmark::{rect_distance, Step, TextMark};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InkKind {
@@ -334,6 +336,10 @@ pub enum Item {
     Shape(Shape),
     /// Opaque black box hiding part of the image.
     Redact(Rect),
+    Text(TextMark),
+    Step(Step),
+    /// Pixelates whatever lies below it: the image and the items added before.
+    Mosaic(Rect),
 }
 
 /// One coverage mask composited with a blend mode and colour.
@@ -352,7 +358,19 @@ impl Shape {
 }
 
 impl Item {
-    /// Layers that draw this item, bottom first (clamped to `limit`).
+    /// Everything the item may paint.
+    pub fn bounds(&self) -> Rect {
+        match self {
+            Item::Ink(s) => s.bounds(),
+            Item::Shape(s) => s.bounds(),
+            Item::Redact(r) | Item::Mosaic(r) => *r,
+            Item::Text(t) => t.bounds(),
+            Item::Step(s) => s.bounds(),
+        }
+    }
+
+    /// Layers that draw this item, bottom first (clamped to `limit`). A mosaic has none: it
+    /// depends on the pixels below, see [`paint_item`].
     pub fn layers(&self, limit: Rect) -> Vec<Layer> {
         match self {
             Item::Ink(s) => vec![(s.mask(limit), s.kind, s.color)],
@@ -362,6 +380,9 @@ impl Item {
                 m.data.fill(255);
                 vec![(m, InkKind::Pen, Color::BLACK)]
             }
+            Item::Text(t) => t.layers(limit),
+            Item::Step(s) => s.layers(limit),
+            Item::Mosaic(_) => Vec::new(),
         }
     }
 
@@ -372,6 +393,9 @@ impl Item {
             Item::Ink(s) => s.distance(x, y) <= radius + s.width / 2.0,
             Item::Shape(s) => s.distance(x, y) <= radius + s.width / 2.0,
             Item::Redact(_) => false,
+            Item::Text(t) => t.distance(x, y) <= radius,
+            Item::Step(s) => s.distance(x, y) <= radius,
+            Item::Mosaic(r) => rect_distance(*r, x, y) <= radius,
         }
     }
 
@@ -380,15 +404,114 @@ impl Item {
     }
 }
 
-/// Blends layers in place into `px` (an image-sized buffer); returns the touched area.
-pub fn blend_layers(px: &mut [u32], width: u32, layers: &[Layer]) -> Rect {
-    let mut touched = Rect::default();
+/// Draws one item into `px` (an image-sized buffer that already holds everything below it),
+/// restricted to `limit`. A mosaic must lie completely inside `limit` or outside of it.
+pub fn paint_item(px: &mut [u32], width: u32, limit: Rect, it: &Item) {
+    match it {
+        Item::Mosaic(r) => pixelate(px, width, r.intersect(&limit)),
+        _ => blend_layers(px, width, &it.layers(limit)),
+    }
+}
+
+/// Side of the mosaic cells: coarse enough to leave text unreadable in small areas, without
+/// turning large ones into a few flat blocks.
+fn mosaic_cell(r: Rect) -> i32 {
+    (r.w.min(r.h) / 3).clamp(12, 48)
+}
+
+/// Average of the visible pixels of `r`, as `[b, g, r, a]` sums divided by their count.
+fn average(px: &[u32], width: u32, r: Rect) -> [u32; 4] {
+    let mut sum = [0u64; 4];
+    let mut n = 0u64;
+    for y in r.y..r.bottom() {
+        let row = y as usize * width as usize;
+        for &p in &px[row + r.x as usize..row + r.right() as usize] {
+            if p >> 24 == 0 {
+                continue;
+            }
+            for (i, s) in sum.iter_mut().enumerate() {
+                *s += ((p >> (8 * i)) & 0xFF) as u64;
+            }
+            n += 1;
+        }
+    }
+    sum.map(|s| ((s + n / 2) / n.max(1)) as u32)
+}
+
+/// Replaces `r` with flat cells. Each cell also takes in a third of the average of the whole
+/// area, so its colour says less about what was there. Transparent pixels stay transparent.
+fn pixelate(px: &mut [u32], width: u32, r: Rect) {
+    if r.is_empty() {
+        return;
+    }
+    let cell = mosaic_cell(r);
+    let all = average(px, width, r);
+    for y in (r.y..r.bottom()).step_by(cell as usize) {
+        for x in (r.x..r.right()).step_by(cell as usize) {
+            let c = Rect::new(x, y, cell, cell).intersect(&r);
+            let own = average(px, width, c);
+            let flat = (0..4).fold(0u32, |acc, i| acc | (((own[i] * 2 + all[i]) / 3) << (8 * i)));
+            for cy in c.y..c.bottom() {
+                let row = cy as usize * width as usize;
+                for p in &mut px[row + c.x as usize..row + c.right() as usize] {
+                    if *p >> 24 != 0 {
+                        *p = flat;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Redraws `area` of `out` from the base image and the items (all but `skip`). Mosaics the area
+/// touches are redrawn whole, since their cells depend on everything below them. Returns the
+/// area actually redrawn.
+fn paint_area(base: &Image, items: &[Item], skip: Option<usize>, out: &mut [u32], area: Rect) -> Rect {
+    let full = base.rect();
+    let mut r = area.intersect(&full);
+    if r.is_empty() {
+        return r;
+    }
+    loop {
+        let mut grown = r;
+        for it in items {
+            if let Item::Mosaic(m) = it {
+                if !m.intersect(&r).is_empty() {
+                    grown = grown.union(&m.intersect(&full));
+                }
+            }
+        }
+        if grown == r {
+            break;
+        }
+        r = grown;
+    }
+    let w = base.width as usize;
+    for y in r.y..r.bottom() {
+        let row = y as usize * w;
+        let (a, b) = (row + r.x as usize, row + r.right() as usize);
+        out[a..b].copy_from_slice(&base.pixels[a..b]);
+    }
+    for (i, it) in items.iter().enumerate() {
+        if skip != Some(i) && !it.bounds().intersect(&r).is_empty() {
+            paint_item(out, base.width, r, it);
+        }
+    }
+    r
+}
+
+/// Union of the bounds of some items.
+fn bounds_of<'a>(items: impl IntoIterator<Item = &'a Item>) -> Rect {
+    items.into_iter().fold(Rect::default(), |acc, it| acc.union(&it.bounds()))
+}
+
+/// Blends layers in place into `px` (an image-sized buffer).
+fn blend_layers(px: &mut [u32], width: u32, layers: &[Layer]) {
     for (m, kind, color) in layers {
         let r = m.rect;
         if r.is_empty() {
             continue;
         }
-        touched = touched.union(&r);
         let src = color.with_alpha(255).premul();
         for y in r.y..r.bottom() {
             let row = (y as u32 * width) as usize;
@@ -413,7 +536,6 @@ pub fn blend_layers(px: &mut [u32], width: u32, layers: &[Layer]) -> Rect {
             }
         }
     }
-    touched
 }
 
 /// Blends ink through a mask into `px` (an image-sized buffer), restricted to `area`.
@@ -456,6 +578,7 @@ pub enum Edit {
     Pop,
     Remove(Vec<usize>),
     Insert(Vec<(usize, Item)>),
+    Replace(usize, Item),
     SetState { base: Option<Image>, items: Vec<Item> },
 }
 
@@ -468,11 +591,16 @@ pub struct Document {
     redo: Vec<Edit>,
     pub version: u64,
     pub saved_version: u64,
+    /// Changes whenever the base image does (crops, and undoing them).
+    base_version: u64,
+    /// Area of `committed` that changed since [`Document::take_dirty`].
+    dirty_area: Rect,
 }
 
 impl Document {
     pub fn new(base: Image) -> Self {
         let committed = base.pixels.clone();
+        let dirty_area = base.rect();
         Document {
             base,
             items: Vec::new(),
@@ -481,6 +609,8 @@ impl Document {
             redo: Vec::new(),
             version: 0,
             saved_version: 0,
+            base_version: 0,
+            dirty_area,
         }
     }
 
@@ -513,21 +643,41 @@ impl Document {
         Image { width: self.base.width, height: self.base.height, pixels: self.committed.clone() }
     }
 
-    /// Re-renders `committed` from scratch.
-    pub fn rebuild(&mut self) {
-        self.committed.clear();
-        self.committed.extend_from_slice(&self.base.pixels);
-        let limit = self.rect();
-        let w = self.base.width;
-        for it in &self.items {
-            blend_layers(&mut self.committed, w, &it.layers(limit));
-        }
+    /// Identifies the base image within this document.
+    pub fn base_version(&self) -> u64 {
+        self.base_version
+    }
+
+    /// Area of `committed` that changed since the last call.
+    pub fn take_dirty(&mut self) -> Rect {
+        std::mem::take(&mut self.dirty_area).intersect(&self.rect())
+    }
+
+    /// Reports `r` as changed too (a preview was drawn over it on the display surface).
+    pub fn touch(&mut self, r: Rect) {
+        self.dirty_area = self.dirty_area.union(&r);
+    }
+
+    /// Redraws an area of `committed`.
+    fn redraw(&mut self, area: Rect) {
+        let r = paint_area(&self.base, &self.items, None, &mut self.committed, area);
+        self.touch(r);
     }
 
     /// Bakes one item into `committed` (fast path after drawing).
     fn bake(&mut self, it: &Item) {
-        let layers = it.layers(self.rect());
-        blend_layers(&mut self.committed, self.base.width, &layers);
+        let limit = self.rect();
+        paint_item(&mut self.committed, self.base.width, limit, it);
+        self.touch(it.bounds());
+    }
+
+    /// The flattened pixels as if item `i` were not there.
+    pub fn without(&self, i: usize) -> Vec<u32> {
+        let mut px = self.committed.clone();
+        if let Some(it) = self.items.get(i) {
+            paint_area(&self.base, &self.items, Some(i), &mut px, it.bounds());
+        }
+        px
     }
 
     fn apply(&mut self, e: Edit) -> Edit {
@@ -538,14 +688,13 @@ impl Document {
                 self.items.push(it);
                 Edit::Pop
             }
-            Edit::Pop => {
-                let it = self.items.pop();
-                self.rebuild();
-                match it {
-                    Some(it) => Edit::Push(it),
-                    None => Edit::Pop,
+            Edit::Pop => match self.items.pop() {
+                Some(it) => {
+                    self.redraw(it.bounds());
+                    Edit::Push(it)
                 }
-            }
+                None => Edit::Pop,
+            },
             Edit::Remove(mut idx) => {
                 idx.sort_unstable();
                 idx.dedup();
@@ -556,23 +705,41 @@ impl Document {
                     }
                 }
                 removed.reverse();
-                self.rebuild();
+                self.redraw(bounds_of(removed.iter().map(|(_, it)| it)));
                 Edit::Insert(removed)
             }
             Edit::Insert(items) => {
                 let mut idx = Vec::new();
+                let area = bounds_of(items.iter().map(|(_, it)| it));
                 for (i, it) in items {
                     let i = i.min(self.items.len());
                     self.items.insert(i, it);
                     idx.push(i);
                 }
-                self.rebuild();
+                self.redraw(area);
                 Edit::Remove(idx)
             }
+            Edit::Replace(i, it) => match self.items.get_mut(i) {
+                Some(slot) => {
+                    let area = it.bounds();
+                    let old = std::mem::replace(slot, it);
+                    self.redraw(area.union(&old.bounds()));
+                    Edit::Replace(i, old)
+                }
+                // Nothing to replace, and nothing to undo.
+                None => Edit::Remove(Vec::new()),
+            },
             Edit::SetState { base, items } => {
                 let old_items = std::mem::replace(&mut self.items, items);
+                let mut area = bounds_of(old_items.iter().chain(&self.items));
                 let old_base = base.map(|b| std::mem::replace(&mut self.base, b));
-                self.rebuild();
+                if old_base.is_some() {
+                    self.base_version += 1;
+                    self.committed.clear();
+                    self.committed.extend_from_slice(&self.base.pixels);
+                    area = self.rect();
+                }
+                self.redraw(area);
                 Edit::SetState { base: old_base, items: old_items }
             }
         }
@@ -623,6 +790,32 @@ impl Document {
             .collect()
     }
 
+    /// Areas whose contents are hidden: redaction boxes and mosaics.
+    pub fn hidden_areas(&self) -> Vec<Rect> {
+        self.items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Redact(r) | Item::Mosaic(r) => Some(*r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Number of the next step: the first one not on the image, so undoing or erasing a step
+    /// gives its number back.
+    pub fn next_step(&self) -> u32 {
+        let used = |n: u32| self.items.iter().any(|it| matches!(it, Item::Step(s) if s.n == n));
+        (1..=self.items.len() as u32).find(|n| !used(*n)).unwrap_or(self.items.len() as u32 + 1)
+    }
+
+    /// Topmost text at a point: its index and a copy.
+    pub fn text_at(&self, x: f32, y: f32) -> Option<(usize, TextMark)> {
+        self.items.iter().enumerate().rev().find_map(|(i, it)| match it {
+            Item::Text(t) if t.distance(x, y) <= 0.0 => Some((i, t.clone())),
+            _ => None,
+        })
+    }
+
     /// Adds redaction boxes as one undoable edit. Returns how many were added.
     pub fn add_redactions(&mut self, rects: &[Rect]) -> usize {
         let limit = self.rect();
@@ -662,7 +855,7 @@ impl Document {
         self.edit(Edit::SetState { base: Some(cropped), items: Vec::new() });
     }
 
-    /// Removes ink and shapes; redactions stay.
+    /// Removes every mark; redactions stay.
     pub fn clear_ink(&mut self) {
         if self.items.iter().any(|it| !it.is_redaction()) {
             let keep: Vec<Item> = self.items.iter().filter(|it| it.is_redaction()).cloned().collect();
@@ -827,5 +1020,96 @@ mod tests {
         assert_eq!(d.redactions(), vec![Rect::new(2, 2, 6, 4)]);
         // Saved/copied output includes the box.
         assert_eq!(d.flatten().pixels[(3 * 40 + 3) as usize], 0xFF00_0000);
+    }
+
+    fn text(s: &str) -> Item {
+        let mut tr = kirie_core::text::TextRenderer::new();
+        Item::Text(TextMark::new(&mut tr, s.to_string(), Color::hex(0xE81224), true, 10, (6, 6)))
+    }
+
+    #[test]
+    fn mosaic_hides_what_is_below_and_undoes() {
+        let mut d = doc();
+        d.edit(Edit::Push(stroke()));
+        let drawn = d.committed.clone();
+        let area = Rect::new(4, 4, 24, 14);
+        d.edit(Edit::Push(Item::Mosaic(area)));
+        assert_ne!(d.committed, drawn);
+        // Every cell is flat (12 px cells, anchored at the area's corner) and stays opaque.
+        let at = |d: &Document, x: usize, y: usize| d.committed[y * 40 + x];
+        assert_eq!(at(&d, 4, 4), at(&d, 15, 15));
+        assert_eq!(at(&d, 4, 4) >> 24, 255);
+        // Outside nothing changed.
+        assert_eq!(at(&d, 29, 19), drawn[19 * 40 + 29]);
+        assert_eq!(d.hidden_areas(), vec![area]);
+        // Erasing the stroke below refreshes the mosaic: only white is left.
+        d.edit(Edit::Remove(vec![0]));
+        assert!(d.committed.iter().all(|p| *p == 0xFFFF_FFFF));
+        d.undo();
+        d.undo();
+        assert_eq!(d.committed, drawn);
+        // The eraser removes it.
+        d.redo();
+        assert_eq!(d.items_near(26.0, 6.0, 1.0), vec![1]);
+    }
+
+    #[test]
+    fn mosaic_keeps_transparency() {
+        let mut img = Image::filled(20, 20, Color::BLACK);
+        img.pixels[0] = 0;
+        let mut d = Document::new(img);
+        d.edit(Edit::Push(Item::Mosaic(Rect::new(0, 0, 20, 20))));
+        assert_eq!(d.committed[0], 0);
+        assert_eq!(d.committed[1], 0xFF00_0000);
+    }
+
+    #[test]
+    fn steps_take_the_first_free_number() {
+        let mut tr = kirie_core::text::TextRenderer::new();
+        let mut d = doc();
+        for n in 1..=3 {
+            assert_eq!(d.next_step(), n);
+            d.edit(Edit::Push(Item::Step(Step::new(&mut tr, n, Color::BLACK, (n as f32 * 10.0, 10.0), 4.0))));
+        }
+        assert_eq!(d.next_step(), 4);
+        d.undo();
+        assert_eq!(d.next_step(), 3);
+        d.edit(Edit::Remove(vec![0]));
+        assert_eq!(d.next_step(), 1);
+    }
+
+    #[test]
+    fn text_is_replaced_in_place() {
+        let mut d = doc();
+        d.edit(Edit::Push(text("Hi")));
+        d.edit(Edit::Push(stroke()));
+        let before = d.committed.clone();
+        assert_eq!(d.text_at(8.0, 10.0).map(|(i, _)| i), Some(0));
+        d.edit(Edit::Replace(0, text("Bye")));
+        assert_ne!(d.committed, before);
+        d.undo();
+        assert_eq!(d.committed, before);
+        // Without the text only the stroke is left.
+        let mut only = doc();
+        only.edit(Edit::Push(stroke()));
+        assert_eq!(d.without(0), only.committed);
+    }
+
+    #[test]
+    fn dirty_area_covers_changes_and_base_changes_are_counted() {
+        let mut d = doc();
+        assert_eq!(d.take_dirty(), d.rect());
+        assert!(d.take_dirty().is_empty());
+        d.edit(Edit::Push(Item::Redact(Rect::new(2, 3, 4, 5))));
+        assert_eq!(d.take_dirty(), Rect::new(2, 3, 4, 5));
+        d.undo();
+        assert_eq!(d.take_dirty(), Rect::new(2, 3, 4, 5));
+        let v = d.base_version();
+        d.crop(Rect::new(0, 0, 10, 10));
+        assert_ne!(d.base_version(), v);
+        let v = d.base_version();
+        d.undo();
+        assert_ne!(d.base_version(), v);
+        assert_eq!(d.take_dirty(), d.rect());
     }
 }
