@@ -4,6 +4,7 @@
 
 use std::mem::zeroed;
 use std::ptr::null_mut;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -44,6 +45,13 @@ fn face_array(name: &str) -> [u16; 32] {
         a[i] = c;
     }
     a
+}
+
+/// Coverage of dark text, by the coverage GDI gives.
+static BOOST: OnceLock<[u8; 256]> = OnceLock::new();
+
+fn boost_table() -> [u8; 256] {
+    std::array::from_fn(|i| ((i as f32 / 255.0).powf(0.8) * 255.0) as u8)
 }
 
 impl TextRenderer {
@@ -177,7 +185,7 @@ impl TextRenderer {
         }
         let src = color.premul();
         // Dark text on light backgrounds looks too thin with linear coverage; boost it a bit.
-        let boost = color.luma() < 0.5;
+        let boost = (color.luma() < 0.5).then(|| BOOST.get_or_init(boost_table));
         for y in vis.y..vis.bottom() {
             let row = (y - r.y) as usize * stride;
             for x in vis.x..vis.right() {
@@ -186,8 +194,8 @@ impl TextRenderer {
                 if cov == 0 {
                     continue;
                 }
-                if boost && cov < 255 {
-                    cov = ((cov as f32 / 255.0).powf(0.8) * 255.0) as u32;
+                if let Some(b) = boost {
+                    cov = b[cov as usize] as u32;
                 }
                 c.blend_px(x, y, scale(src, cov));
             }

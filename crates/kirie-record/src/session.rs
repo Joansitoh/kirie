@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::encoder::{MAX_H, MAX_W};
+use crate::encoder::{MAX_H, MAX_W, MIN_SIDE};
 use crate::strings::s;
 use crate::worker::{self, Job, Shared, WorkerResult, CMD_DISCARD, CMD_PAUSE, CMD_RUN, CMD_STOP};
 use crate::{Outcome, Recording};
@@ -53,7 +53,7 @@ const TIMER_TICK: usize = 1;
 const TIMER_COUNT: usize = 2;
 const COUNTDOWN: u32 = 3;
 /// Smallest region recorded (smaller selections grow around their centre).
-const MIN_SIZE: i32 = 32;
+const MIN_SIZE: i32 = MIN_SIDE as i32;
 
 const RED: Color = Color::hex(0xE81123);
 const AMBER: Color = Color::hex(0xFFB900);
@@ -138,8 +138,8 @@ pub fn normalize_region(r: Rect, bounds: Rect) -> Rect {
 pub fn output_size(w: i32, h: i32) -> (u32, u32) {
     let (w, h) = (w.max(2) as u32, h.max(2) as u32);
     let s = (MAX_W as f64 / w as f64).min(MAX_H as f64 / h as f64).min(1.0);
-    let ow = ((w as f64 * s).floor() as u32 & !1).max(2);
-    let oh = ((h as f64 * s).floor() as u32 & !1).max(2);
+    let ow = ((w as f64 * s).floor() as u32 & !1).max(MIN_SIDE);
+    let oh = ((h as f64 * s).floor() as u32 & !1).max(MIN_SIDE);
     (ow, oh)
 }
 
@@ -1117,14 +1117,14 @@ mod tests {
         let r = normalize_region(Rect::new(10, 10, 301, 201), b);
         assert_eq!(r, Rect::new(10, 10, 300, 200));
         let r = normalize_region(Rect::new(1900, 1060, 100, 100), b);
-        assert_eq!(r, Rect::new(1888, 1048, 32, 32));
+        assert_eq!(r, Rect::new(1872, 1032, 48, 48));
     }
 
     #[test]
     fn tiny_region_grows() {
         let b = Rect::new(0, 0, 1920, 1080);
         let r = normalize_region(Rect::new(100, 100, 3, 3), b);
-        assert_eq!((r.w, r.h), (32, 32));
+        assert_eq!((r.w, r.h), (48, 48));
         assert!(r.contains(101, 101));
     }
 

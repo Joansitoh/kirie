@@ -1,9 +1,10 @@
 //! Decoding of recordings: MP4 (H.264) through the Media Foundation source reader, and animated
 //! GIFs with the `gif` crate. [`Decoder`] hides the difference.
 //!
-//! The source reader's built-in video processor converts the decoder output to 32-bit RGB. Frames
-//! come out as opaque top-down [`Image`]s, cropped to the size stored in the container (the
-//! decoder may pad heights to a multiple of 16).
+//! Frames come out as opaque top-down [`Image`]s, cropped to the size stored in the container (the
+//! decoder may pad sides to a multiple of 16). They are converted from NV12 here, and only when
+//! somebody wants them: the ones decoded on the way to another cost much less. A video that
+//! cannot be had in NV12 goes through the source reader's own converter to 32-bit RGB.
 //!
 //! For an MP4, COM (MTA) and Media Foundation must be started on the calling thread: see
 //! [`MfThread`]. GIFs need neither.
@@ -19,15 +20,19 @@ use kirie_core::Image;
 use windows::core::{Error, Interface, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFAttributes, IMFMediaType, IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateMediaType,
-    MFCreateSourceReaderFromURL, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_RGB32, MFSTARTUP_LITE,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    IMF2DBuffer, IMF2DBuffer2, IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader,
+    MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video,
+    MFNominalRange_0_255, MFShutdown, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32, MFVideoTransferMatrix_BT601,
+    MFVideoTransferMatrix_BT709, MFSTARTUP_LITE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
+    MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_PD_DURATION,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Variant::VT_I8;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+use crate::yuv::{from_nv12, Matrix, Nv12};
 
 /// Starts COM (multithreaded) and Media Foundation for the current thread, and stops both
 /// when dropped.
@@ -66,10 +71,25 @@ pub struct Frame {
     pub image: Image,
 }
 
+/// A frame that may not have been converted yet.
+enum Raw {
+    Sample(i64, IMFSample),
+    Ready(Frame),
+}
+
+impl Raw {
+    fn time(&self) -> i64 {
+        match self {
+            Raw::Sample(time, _) => *time,
+            Raw::Ready(f) => f.time,
+        }
+    }
+}
+
 pub struct Decoder {
     source: Source,
     /// A frame read too far ahead, to be returned next.
-    ahead: Option<Frame>,
+    ahead: Option<Raw>,
     /// Visible size (from the container).
     pub width: u32,
     pub height: u32,
@@ -110,18 +130,33 @@ impl Decoder {
 
     /// Next frame, or `None` at the end of the video.
     pub fn next_frame(&mut self) -> Result<Option<Frame>> {
-        if let Some(f) = self.ahead.take() {
-            return Ok(Some(f));
+        match self.next_raw()? {
+            Some(raw) => self.convert(raw).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn next_raw(&mut self) -> Result<Option<Raw>> {
+        if let Some(raw) = self.ahead.take() {
+            return Ok(Some(raw));
         }
         match &mut self.source {
-            Source::Mf(r) => r.next_frame(),
-            Source::Gif(r) => r.next_frame(),
+            Source::Mf(r) => r.next_sample(),
+            Source::Gif(r) => Ok(r.next_frame()?.map(Raw::Ready)),
+        }
+    }
+
+    fn convert(&self, raw: Raw) -> Result<Frame> {
+        match (raw, &self.source) {
+            (Raw::Ready(f), _) => Ok(f),
+            (Raw::Sample(time, sample), Source::Mf(r)) => Ok(Frame { time, image: unsafe { r.convert(&sample)? } }),
+            (Raw::Sample(..), Source::Gif(_)) => Err(Error::from_hresult(E_FAIL)),
         }
     }
 
     /// Gives back the frame just read: [`Decoder::next_frame`] returns it again.
     pub fn unread(&mut self, frame: Frame) {
-        self.ahead = Some(frame);
+        self.ahead = Some(Raw::Ready(frame));
     }
 
     /// Moves to a point at or before `time` (100 ns units) from which the frame shown at `time`
@@ -142,14 +177,14 @@ impl Decoder {
     /// frame starts later (it stays unread) or there are no more.
     pub fn advance_to(&mut self, time: i64) -> Result<Option<Frame>> {
         let mut last = None;
-        while let Some(f) = self.next_frame()? {
-            if f.time > time + TOLERANCE {
-                self.unread(f);
+        while let Some(raw) = self.next_raw()? {
+            if raw.time() > time + TOLERANCE {
+                self.ahead = Some(raw);
                 break;
             }
-            last = Some(f);
+            last = Some(raw);
         }
-        Ok(last)
+        last.map(|raw| self.convert(raw)).transpose()
     }
 
     /// The frame on screen at `time`: seeks, then decodes forward to it. Falls back to the first
@@ -170,12 +205,49 @@ fn failed(e: &dyn std::fmt::Display) -> Error {
 
 // --- MP4 ---------------------------------------------------------------------------------------
 
+/// How the decoded buffers keep their pixels.
+#[derive(Clone, Copy)]
+enum Pixels {
+    Nv12 { matrix: Matrix, full_range: bool },
+    Rgb32,
+}
+
+/// Layout of the decoded buffers, padding included.
+#[derive(Clone, Copy)]
+struct Layout {
+    pixels: Pixels,
+    width: u32,
+    height: u32,
+    /// Bytes from one row to the next (negative when bottom-up).
+    stride: i32,
+}
+
+impl Layout {
+    /// The layout in use for a video `height` pixels high.
+    unsafe fn of(reader: &IMFSourceReader, height: u32) -> Result<Layout> {
+        let cur = reader.GetCurrentMediaType(VIDEO)?;
+        let (width, buf_h) = unpack(cur.GetUINT64(&MF_MT_FRAME_SIZE)?);
+        let is = |key: &GUID, value: i32| cur.GetUINT32(key).is_ok_and(|v| v == value as u32);
+        let (pixels, row) = if cur.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12 {
+            let matrix = if is(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0) {
+                Matrix::Bt709
+            } else if is(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0) {
+                Matrix::Bt601
+            } else {
+                Matrix::for_height(height)
+            };
+            (Pixels::Nv12 { matrix, full_range: is(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0) }, width)
+        } else {
+            (Pixels::Rgb32, width * 4)
+        };
+        let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(row as i32);
+        Ok(Layout { pixels, width, height: buf_h, stride })
+    }
+}
+
 struct MfReader {
     reader: IMFSourceReader,
-    /// Height of the decoded buffers.
-    buf_h: u32,
-    /// Default stride of the output type (bytes; negative when bottom-up).
-    stride: i32,
+    layout: Layout,
     width: u32,
     height: u32,
 }
@@ -200,25 +272,28 @@ impl MfReader {
             let native: IMFMediaType = reader.GetNativeMediaType(VIDEO, 0)?;
             let (width, height) = unpack(native.GetUINT64(&MF_MT_FRAME_SIZE)?);
 
-            let want = MFCreateMediaType()?;
-            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-            reader.SetCurrentMediaType(VIDEO, None, &want)?;
-            let cur = reader.GetCurrentMediaType(VIDEO)?;
-            let (buf_w, buf_h) = unpack(cur.GetUINT64(&MF_MT_FRAME_SIZE)?);
-            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or((buf_w * 4) as i32);
+            let set = |subtype: &GUID| -> Result<()> {
+                let want = MFCreateMediaType()?;
+                want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                want.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+                reader.SetCurrentMediaType(VIDEO, None, &want)
+            };
+            if set(&MFVideoFormat_NV12).is_err() {
+                set(&MFVideoFormat_RGB32)?;
+            }
+            let layout = Layout::of(&reader, height)?;
 
             let duration = reader
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
                 .map(|pv| pv.Anonymous.Anonymous.Anonymous.hVal)
                 .unwrap_or(0)
                 .max(0);
-            let (width, height) = (width.min(buf_w).max(1), height.min(buf_h).max(1));
-            Ok((MfReader { reader, buf_h, stride, width, height }, duration))
+            let (width, height) = (width.min(layout.width).max(1), height.min(layout.height).max(1));
+            Ok((MfReader { reader, layout, width, height }, duration))
         }
     }
 
-    fn next_frame(&mut self) -> Result<Option<Frame>> {
+    fn next_sample(&mut self) -> Result<Option<Raw>> {
         loop {
             let mut flags = 0u32;
             let mut time = 0i64;
@@ -229,10 +304,13 @@ impl MfReader {
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 return Ok(None);
             }
+            // The decoder only knows its padding once it has seen the first frame.
+            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                self.layout = unsafe { Layout::of(&self.reader, self.height)? };
+            }
             // Gaps and stream ticks come without a sample: read on.
             let Some(sample) = sample else { continue };
-            let image = unsafe { self.convert(&sample)? };
-            return Ok(Some(Frame { time, image }));
+            return Ok(Some(Raw::Sample(time, sample)));
         }
     }
 
@@ -249,6 +327,9 @@ impl MfReader {
 
     unsafe fn convert(&self, sample: &IMFSample) -> Result<Image> {
         let buffer = sample.ConvertToContiguousBuffer()?;
+        if let Pixels::Nv12 { matrix, full_range } = self.layout.pixels {
+            return self.convert_nv12(&buffer, matrix, full_range);
+        }
         let (w, h) = (self.width as usize, self.height as usize);
         let mut img = Image::new(self.width, self.height);
         // A 2D buffer knows its real pitch and first row; plain buffers follow the media type.
@@ -266,14 +347,56 @@ impl MfReader {
         let mut base: *mut u8 = std::ptr::null_mut();
         let mut len = 0u32;
         buffer.Lock(&mut base, None, Some(&mut len))?;
-        let stride = self.stride as isize;
-        let needed = stride.unsigned_abs() * self.buf_h as usize;
+        let stride = self.layout.stride as isize;
+        let needed = stride.unsigned_abs() * self.layout.height as usize;
         if !base.is_null() && len as usize >= needed {
-            let row0 = if stride < 0 { base.offset(-stride * (self.buf_h as isize - 1)) } else { base };
+            let row0 = if stride < 0 { base.offset(-stride * (self.layout.height as isize - 1)) } else { base };
             copy_rows(&mut img, row0, stride, w, h);
         }
         buffer.Unlock()?;
         Ok(img)
+    }
+
+    unsafe fn convert_nv12(&self, buffer: &IMFMediaBuffer, matrix: Matrix, full_range: bool) -> Result<Image> {
+        let mut img = Image::new(self.width, self.height);
+        // Both planes, given the first byte and the distance between rows.
+        let mut fill = |base: *const u8, pitch: usize, len: usize| {
+            let (w, h) = (self.width.div_ceil(2) as usize * 2, self.height as usize);
+            let luma = pitch * self.layout.height as usize;
+            let needed = luma + pitch * (h.div_ceil(2) - 1) + w;
+            if base.is_null() || pitch < w || len < needed {
+                return false;
+            }
+            let all = std::slice::from_raw_parts(base, needed);
+            let frame = Nv12 { luma: &all[..luma], chroma: &all[luma..], pitch };
+            from_nv12(&frame, self.width, matrix, full_range, &mut img.pixels);
+            true
+        };
+        let mut done = false;
+        // A 2D buffer knows its real pitch; plain buffers follow the media type.
+        if let Ok(b2) = buffer.cast::<IMF2DBuffer2>() {
+            let (mut row0, mut start): (*mut u8, *mut u8) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let (mut pitch, mut len) = (0i32, 0u32);
+            if b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut row0, &mut pitch, &mut start, &mut len).is_ok() {
+                if pitch > 0 && !row0.is_null() && row0 >= start {
+                    let skipped = row0.offset_from(start) as usize;
+                    done = fill(row0, pitch as usize, (len as usize).saturating_sub(skipped));
+                }
+                let _ = b2.Unlock2D();
+            }
+        }
+        if !done {
+            let mut base: *mut u8 = std::ptr::null_mut();
+            let mut len = 0u32;
+            buffer.Lock(&mut base, None, Some(&mut len))?;
+            done = fill(base, self.layout.stride.unsigned_abs() as usize, len as usize);
+            buffer.Unlock()?;
+        }
+        if done {
+            Ok(img)
+        } else {
+            Err(Error::from_hresult(E_FAIL))
+        }
     }
 }
 

@@ -13,6 +13,7 @@ use kirie_core::settings::{self, SnipMode, DELAYS};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, show_menu_right, MenuItem};
+use kirie_core::scale::scale_part;
 use kirie_core::win::{
     create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point, rect_from_win,
     set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE,
@@ -21,7 +22,7 @@ use kirie_core::{clipboard, encode, paths, Image};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GdiFlush, IntersectClipRect, InvalidateRect, RestoreDC, SaveDC, ScreenToClient,
-    SetBrushOrgEx, SetStretchBltMode, StretchBlt, COLORONCOLOR, HALFTONE, PAINTSTRUCT, SRCCOPY,
+    SetStretchBltMode, StretchBlt, COLORONCOLOR, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
@@ -295,6 +296,52 @@ enum Drag {
     Pan(i32, i32, f32, f32),
 }
 
+/// The visible part of the image, shrunk to the zoom. Shrinking a big image is slow, so it is
+/// kept, and only what changes is made again.
+struct Shrunk {
+    /// Where the whole image goes, in client coordinates.
+    dest: Rect,
+    /// The part of it on screen.
+    vis: Rect,
+    /// Size of the image.
+    image: (i32, i32),
+    pixels: Vec<u32>,
+}
+
+impl Shrunk {
+    /// Brings `old` up to date with the `image` in `src`, of which `dirty` changed.
+    fn refresh(old: Option<Shrunk>, src: &[u32], image: (i32, i32), dirty: Rect, dest: Rect, vis: Rect) -> Shrunk {
+        let vis_part = vis.offset(-dest.x, -dest.y);
+        let (mut s, part) = match old {
+            Some(s) if (s.dest, s.vis, s.image) == (dest, vis, image) => {
+                // Every pixel that covers some of the change.
+                let map = |v: i32, to: i32, of: i32| v as i64 * to as i64 / of.max(1) as i64;
+                let part = Rect::from_ltrb(
+                    map(dirty.x, dest.w, image.0) as i32,
+                    map(dirty.y, dest.h, image.1) as i32,
+                    map(dirty.right(), dest.w, image.0) as i32 + 1,
+                    map(dirty.bottom(), dest.h, image.1) as i32 + 1,
+                );
+                (s, if dirty.is_empty() { Rect::default() } else { part.intersect(&vis_part) })
+            }
+            _ => (Shrunk { dest, vis, image, pixels: vec![0; (vis.w * vis.h) as usize] }, vis_part),
+        };
+        if !part.is_empty() && src.len() == (image.0 * image.1) as usize {
+            let first = (part.y - vis_part.y) * vis.w + part.x - vis_part.x;
+            let size = |w: i32, h: i32| (w as usize, h as usize);
+            scale_part(
+                src,
+                size(image.0, image.1),
+                size(dest.w, dest.h),
+                part,
+                &mut s.pixels[first as usize..],
+                vis.w as usize,
+            );
+        }
+        s
+    }
+}
+
 pub struct Editor {
     dpi: u32,
     pal: Palette,
@@ -306,6 +353,10 @@ pub struct Editor {
     oy: f32,
     fit: bool,
     comp: BackBuffer,
+    /// Part of `comp` that changed since `shrunk` was brought up to date.
+    comp_dirty: Rect,
+    /// What the canvas shows of `comp` at less than 100 %.
+    shrunk: Option<Shrunk>,
     buf: Option<BackBuffer>,
     text: TextRenderer,
     tool: Tool,
@@ -314,6 +365,8 @@ pub struct Editor {
     live_mosaic: Option<LiveMosaic>,
     /// Text being typed on the canvas.
     typing: Option<TextEdit>,
+    /// Where its frame and caret were painted last, in client coordinates.
+    typing_shown: Rect,
     caret_on: bool,
     /// The next click on the image picks a colour.
     picking: Option<PickFor>,
@@ -376,6 +429,8 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         oy: 0.0,
         fit: true,
         comp: BackBuffer::new(),
+        comp_dirty: Rect::default(),
+        shrunk: None,
         buf: None,
         text: TextRenderer::new(),
         tool: Tool::None,
@@ -383,6 +438,7 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
         live_shape: None,
         live_mosaic: None,
         typing: None,
+        typing_shown: Rect::default(),
         caret_on: false,
         picking: None,
         copy_pending: false,
@@ -683,6 +739,14 @@ impl Editor {
         )
     }
 
+    /// Repaints the part of the canvas where `r` (image coordinates) is.
+    fn invalidate_image(&self, hwnd: HWND, r: Rect) {
+        if !r.is_empty() {
+            // Shrunk pixels reach a little further.
+            invalidate_rect(hwnd, self.img_to_client(r).inflate(3));
+        }
+    }
+
     fn image_dest(&self) -> Rect {
         match &self.doc {
             Some(d) => self.img_to_client(d.rect()),
@@ -781,6 +845,7 @@ impl Editor {
             px[a..b].copy_from_slice(&doc.committed[a..b]);
         }
         display_flatten(px, w as u32, area);
+        self.comp_dirty = self.comp_dirty.union(&area);
     }
 
     /// After any document change: refresh, and auto-copy (a moment later) when enabled.
@@ -1131,55 +1196,57 @@ impl Editor {
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             let (w, h) = self.size;
-            if w > 0 && h > 0 && self.page.is_some() {
+            if w > 0 && h > 0 {
                 let mut buf = self.buf.take().unwrap_or_else(BackBuffer::new);
-                buf.ensure(w, h);
-                {
+                let full = Rect::new(0, 0, w, h);
+                // The buffer keeps the rest of the window from the last time.
+                let part = if buf.ensure(w, h) { full } else { rect_from_win(&ps.rcPaint).intersect(&full) };
+                if self.page.is_some() {
                     let mut c = buf.canvas();
-                    let full = Rect::new(0, 0, w, h);
+                    c.set_limit(part);
                     c.set_rect(full, self.pal.window.premul());
                     if let Some(page) = self.page.as_mut() {
                         page.paint(&mut c, &mut self.text, full, &self.pal, self.dpi);
                     }
+                } else {
+                    self.paint_editor(&mut buf, part);
                 }
-                buf.present(hdc, Rect::new(0, 0, w, h));
-                self.buf = Some(buf);
-            } else if w > 0 && h > 0 {
-                let mut buf = self.buf.take().unwrap_or_else(BackBuffer::new);
-                buf.ensure(w, h);
-                let area = self.canvas_rect();
-                {
-                    let mut c = buf.canvas();
-                    let tb = Rect::new(0, 0, w, self.toolbar_h);
-                    c.set_rect(tb, self.pal.window.premul());
-                    // The empty window is one plain surface, like the Snipping Tool's.
-                    let bg = if self.doc.is_some() || self.vid.is_some() { self.pal.canvas } else { self.pal.window };
-                    c.set_rect(area, bg.premul());
-                }
-                self.draw_image(&mut buf, area);
-                {
-                    let mut c = buf.canvas();
-                    c.set_clip(area);
-                    if self.doc.is_some() {
-                        self.draw_overlays(&mut c);
-                    } else if let Some(v) = self.vid.as_mut() {
-                        v.paint(&mut c, &mut self.text, &self.pal, self.dpi);
-                        self.draw_banner(&mut c);
-                    } else {
-                        self.draw_empty(&mut c, area);
-                    }
-                    c.reset_clip();
-                    self.draw_toolbar(&mut c);
-                    self.draw_tip(&mut c);
-                }
-                buf.present(hdc, Rect::new(0, 0, w, h));
+                buf.present(hdc, part);
                 self.buf = Some(buf);
             }
             EndPaint(hwnd, &ps);
         }
     }
 
-    fn draw_image(&mut self, buf: &mut BackBuffer, area: Rect) {
+    /// Paints the part `part` of the toolbar and the canvas.
+    fn paint_editor(&mut self, buf: &mut BackBuffer, part: Rect) {
+        let area = self.canvas_rect();
+        {
+            let mut c = buf.canvas();
+            c.set_limit(part);
+            c.set_rect(Rect::new(0, 0, self.size.0, self.toolbar_h), self.pal.window.premul());
+            // The empty window is one plain surface, like the Snipping Tool's.
+            let bg = if self.doc.is_some() || self.vid.is_some() { self.pal.canvas } else { self.pal.window };
+            c.set_rect(area, bg.premul());
+        }
+        self.draw_image(buf, area, part);
+        let mut c = buf.canvas();
+        c.set_limit(part);
+        c.set_clip(area);
+        if self.doc.is_some() {
+            self.draw_overlays(&mut c);
+        } else if let Some(v) = self.vid.as_mut() {
+            v.paint(&mut c, &mut self.text, &self.pal, self.dpi);
+            self.draw_banner(&mut c);
+        } else {
+            self.draw_empty(&mut c, area);
+        }
+        c.reset_clip();
+        self.draw_toolbar(&mut c);
+        self.draw_tip(&mut c);
+    }
+
+    fn draw_image(&mut self, buf: &mut BackBuffer, area: Rect, part: Rect) {
         let Some(doc) = &self.doc else { return };
         let (iw, ih) = (doc.width() as i32, doc.height() as i32);
         let dest = self.image_dest();
@@ -1187,45 +1254,20 @@ impl Editor {
         if vis.is_empty() {
             return;
         }
-        let (ox, oy) = self.origin();
         let z = self.zoom;
-        let hdc = buf.dc();
-        unsafe {
-            let saved = SaveDC(hdc);
-            IntersectClipRect(hdc, area.x, area.y, area.right(), area.bottom());
-            if z >= 1.0 {
-                let sx0 = (((vis.x as f32 - ox) / z).floor() as i32).clamp(0, iw);
-                let sy0 = (((vis.y as f32 - oy) / z).floor() as i32).clamp(0, ih);
-                let sx1 = (((vis.right() as f32 - ox) / z).ceil() as i32).clamp(0, iw);
-                let sy1 = (((vis.bottom() as f32 - oy) / z).ceil() as i32).clamp(0, ih);
-                let dx0 = (ox + sx0 as f32 * z).round() as i32;
-                let dy0 = (oy + sy0 as f32 * z).round() as i32;
-                let dx1 = (ox + sx1 as f32 * z).round() as i32;
-                let dy1 = (oy + sy1 as f32 * z).round() as i32;
-                SetStretchBltMode(hdc, COLORONCOLOR);
-                StretchBlt(
-                    hdc,
-                    dx0,
-                    dy0,
-                    dx1 - dx0,
-                    dy1 - dy0,
-                    self.comp.dc(),
-                    sx0,
-                    sy0,
-                    sx1 - sx0,
-                    sy1 - sy0,
-                    SRCCOPY,
-                );
-            } else {
-                SetStretchBltMode(hdc, HALFTONE);
-                SetBrushOrgEx(hdc, 0, 0, null_mut());
-                StretchBlt(hdc, dest.x, dest.y, dest.w, dest.h, self.comp.dc(), 0, 0, iw, ih, SRCCOPY);
-            }
-            RestoreDC(hdc, saved);
-            GdiFlush();
+        if z >= 1.0 {
+            self.shrunk = None;
+            self.stretch_image(buf, vis.intersect(&part), (iw, ih));
+        } else {
+            let dirty = std::mem::take(&mut self.comp_dirty);
+            let s = Shrunk::refresh(self.shrunk.take(), self.comp.pixels(), (iw, ih), dirty, dest, vis);
+            let mut c = buf.canvas();
+            c.set_limit(part);
+            c.copy_from(&s.pixels, vis.w, vis.h, vis.x, vis.y);
+            self.shrunk = Some(s);
         }
         let mut c = buf.canvas();
-        c.make_opaque(vis);
+        c.set_limit(part);
         c.set_clip(area);
         c.stroke_round_rect(
             dest.x as f32 - 1.0,
@@ -1236,6 +1278,34 @@ impl Editor {
             1.0,
             self.pal.divider,
         );
+    }
+
+    /// Draws the part of the image inside `vis` (client coordinates) at 100 % or more.
+    fn stretch_image(&mut self, buf: &mut BackBuffer, vis: Rect, (iw, ih): (i32, i32)) {
+        if vis.is_empty() {
+            return;
+        }
+        let (ox, oy) = self.origin();
+        let z = self.zoom;
+        let hdc = buf.dc();
+        unsafe {
+            let saved = SaveDC(hdc);
+            IntersectClipRect(hdc, vis.x, vis.y, vis.right(), vis.bottom());
+            let sx0 = (((vis.x as f32 - ox) / z).floor() as i32).clamp(0, iw);
+            let sy0 = (((vis.y as f32 - oy) / z).floor() as i32).clamp(0, ih);
+            let sx1 = (((vis.right() as f32 - ox) / z).ceil() as i32).clamp(0, iw);
+            let sy1 = (((vis.bottom() as f32 - oy) / z).ceil() as i32).clamp(0, ih);
+            let dx0 = (ox + sx0 as f32 * z).round() as i32;
+            let dy0 = (oy + sy0 as f32 * z).round() as i32;
+            let dx1 = (ox + sx1 as f32 * z).round() as i32;
+            let dy1 = (oy + sy1 as f32 * z).round() as i32;
+            let (dw, dh, sw, sh) = (dx1 - dx0, dy1 - dy0, sx1 - sx0, sy1 - sy0);
+            SetStretchBltMode(hdc, COLORONCOLOR);
+            StretchBlt(hdc, dx0, dy0, dw, dh, self.comp.dc(), sx0, sy0, sw, sh, SRCCOPY);
+            RestoreDC(hdc, saved);
+            GdiFlush();
+        }
+        buf.canvas().make_opaque(vis);
     }
 
     /// "Press ⊞ + Shift + S to start a snip", centred, with the keys in bold.
@@ -1724,6 +1794,15 @@ impl Editor {
         if h == self.hover {
             return;
         }
+        // The toolbar, the button that had the pointer (it may be on the canvas), the one that has
+        // it now and the tooltip that goes away.
+        let old = self.hover.and_then(|c| self.item(c)).map(|i| i.rect);
+        let new = h.and_then(|c| self.item(c)).map(|i| i.rect);
+        let tip = self.tip.map(|t| t.1.inflate(dp(10.0, self.dpi)));
+        let bar = Rect::new(0, 0, self.size.0, self.toolbar_h);
+        for r in [Some(bar), self.subbar, old, new, tip].into_iter().flatten() {
+            invalidate_rect(hwnd, r.inflate(2));
+        }
         self.hover = h;
         self.tip = None;
         unsafe {
@@ -1732,7 +1811,6 @@ impl Editor {
                 SetTimer(hwnd, TIMER_TIP, 600, None);
             }
         }
-        invalidate(hwnd);
     }
 
     fn ink_width(&self, kind: InkKind) -> f32 {
@@ -1775,7 +1853,7 @@ impl Editor {
         self.live = Some(Live { stroke, mask, snap });
         self.drag = Drag::Ink;
         if let Some(r) = self.extend_ink(p, true) {
-            invalidate_rect(hwnd, self.img_to_client(r).inflate(2));
+            self.invalidate_image(hwnd, r);
         }
     }
 
@@ -1801,6 +1879,7 @@ impl Editor {
         }
         blend_ink(px, w, &doc.committed, &live.mask, r, live.stroke.kind, live.stroke.color);
         display_flatten(px, w, r);
+        self.comp_dirty = self.comp_dirty.union(&r);
         Some(r)
     }
 
@@ -1811,7 +1890,7 @@ impl Editor {
         let (sx, sy) = self.snap_point(snap, x as f32, y as f32, ir);
         let p = self.to_img(sx, sy);
         if let Some(r) = self.extend_ink(p, false) {
-            invalidate_rect(hwnd, self.img_to_client(r).inflate(2));
+            self.invalidate_image(hwnd, r);
         }
     }
 
@@ -1852,7 +1931,7 @@ impl Editor {
         let Some(ls) = self.live_shape.as_mut() else { return };
         ls.shape.b = if shift() { constrain(ls.shape.kind, ls.shape.a, b) } else { b };
         if let Some(r) = self.refresh_shape_preview() {
-            invalidate_rect(hwnd, self.img_to_client(r).inflate(2));
+            self.invalidate_image(hwnd, r);
         }
     }
 
@@ -1863,6 +1942,7 @@ impl Editor {
         let item = (!ls.shape.is_degenerate()).then(|| Mark::Shape(ls.shape.clone()));
         let (now, dirty) = paint_preview(&mut self.comp, doc.rect(), &doc.committed, item.as_ref(), ls.shown);
         ls.shown = now;
+        self.comp_dirty = self.comp_dirty.union(&dirty);
         (!dirty.is_empty()).then_some(dirty)
     }
 
@@ -1897,7 +1977,8 @@ impl Editor {
         let item = (!area.is_empty()).then_some(Mark::Mosaic(area));
         let (now, dirty) = paint_preview(&mut self.comp, doc.rect(), &doc.committed, item.as_ref(), lm.shown);
         lm.shown = now;
-        invalidate_rect(hwnd, self.img_to_client(dirty).inflate(2));
+        self.comp_dirty = self.comp_dirty.union(&dirty);
+        self.invalidate_image(hwnd, dirty);
     }
 
     fn end_mosaic(&mut self, hwnd: HWND) {
@@ -1975,6 +2056,8 @@ impl Editor {
         };
         self.typing = Some(te);
         self.refresh_typing(hwnd);
+        // The toolbar shows the style of the text.
+        invalidate(hwnd);
     }
 
     /// Restarts the caret blink with the caret visible.
@@ -1983,7 +2066,18 @@ impl Editor {
         unsafe {
             SetTimer(hwnd, TIMER_CARET, CARET_BLINK_MS, None);
         }
-        invalidate(hwnd);
+        self.invalidate_typing(hwnd);
+    }
+
+    /// Repaints the frame and the caret of the text being typed, where they were and where they
+    /// are now.
+    fn invalidate_typing(&mut self, hwnd: HWND) {
+        let Some(te) = &self.typing else { return };
+        let (x, y, h) = te.caret_box(&mut self.text);
+        let area = te.frame(&mut self.text).union(&Rect::new(x, y, 1, h));
+        let now = self.img_to_client(area).inflate(dp(4.0, self.dpi));
+        let before = std::mem::replace(&mut self.typing_shown, now);
+        invalidate_rect(hwnd, before.union(&now));
     }
 
     /// Redraws the text being typed.
@@ -1995,8 +2089,10 @@ impl Editor {
             Some(b) => b,
             None => &doc.committed,
         };
-        let (now, _) = paint_preview(&mut self.comp, doc.rect(), base, item.as_ref(), te.shown);
+        let (now, dirty) = paint_preview(&mut self.comp, doc.rect(), base, item.as_ref(), te.shown);
         te.shown = now;
+        self.comp_dirty = self.comp_dirty.union(&dirty);
+        self.invalidate_image(hwnd, dirty);
         self.show_caret(hwnd);
     }
 
@@ -3363,7 +3459,7 @@ impl WindowProc for Editor {
             WM_TIMER if wp == TIMER_CARET => {
                 if self.typing.is_some() {
                     self.caret_on = !self.caret_on;
-                    invalidate(hwnd);
+                    self.invalidate_typing(hwnd);
                 } else {
                     unsafe { KillTimer(hwnd, TIMER_CARET) };
                 }

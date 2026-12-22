@@ -16,6 +16,7 @@ pub mod image;
 pub mod output;
 pub mod paths;
 pub mod raster;
+pub mod scale;
 pub mod settings;
 pub mod text;
 pub mod theme;

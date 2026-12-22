@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::decoder::{Decoder, MfThread};
 use crate::edit::{render, EditList};
-use crate::encoder::{self, Encoder, FRAME_100NS};
+use crate::encoder::{self, Encoder, FRAME_100NS, MIN_SIDE};
 use crate::scale::{fit_size, resize};
 
 /// What to make.
@@ -287,9 +287,6 @@ struct Plan {
     height: u32,
 }
 
-/// The smallest frame the H.264 encoder takes for sure.
-const MIN_SIDE: u32 = 32;
-
 /// Output size for a `w`×`h` video: the visible area, fitted into `max_w`×`max_h`. With `even`,
 /// both sides are even and big enough for the H.264 encoder.
 fn plan(w: u32, h: u32, edits: &EditList, max_w: u32, max_h: u32, even: bool) -> Plan {
@@ -312,15 +309,16 @@ fn plan(w: u32, h: u32, edits: &EditList, max_w: u32, max_h: u32, even: bool) ->
 }
 
 impl Plan {
-    fn frame(&self, img: &Image) -> Image {
-        if self.edits.covers.is_empty() && self.edits.visible(img.width, img.height) == img.rect() {
-            return resize(img, self.width, self.height);
-        }
-        let edited = render(img, &self.edits, true);
+    fn frame<'a>(&self, img: &'a Image) -> Cow<'a, Image> {
+        let edited = if self.edits.covers.is_empty() && self.edits.visible(img.width, img.height) == img.rect() {
+            Cow::Borrowed(img)
+        } else {
+            Cow::Owned(render(img, &self.edits, true))
+        };
         if (edited.width, edited.height) == (self.width, self.height) {
             edited
         } else {
-            resize(&edited, self.width, self.height)
+            Cow::Owned(resize(&edited, self.width, self.height))
         }
     }
 }
@@ -358,6 +356,10 @@ fn changed_box(img: &[u32], shown: &[u32], w: usize, h: usize) -> Option<(usize,
     for y in 0..h {
         let row = &img[y * w..(y + 1) * w];
         let old = &shown[y * w..(y + 1) * w];
+        // Most rows of screen content are exactly the same.
+        if row == old {
+            continue;
+        }
         let first = row.iter().zip(old).position(|(a, b)| differs(*a, *b));
         let Some(first) = first else { continue };
         let last = row.iter().zip(old).rposition(|(a, b)| differs(*a, *b)).unwrap_or(first);
@@ -623,17 +625,6 @@ fn make_gif(
 /// A still picture is repeated this often (0.5 s), so players can seek inside it.
 const HOLD: i64 = 5_000_000;
 
-/// Bottom-up 32-bit RGB rows, as [`Encoder::write`] wants them.
-fn bottom_up_bytes(img: &Image, out: &mut Vec<u8>) {
-    out.clear();
-    let w = img.width as usize;
-    for y in (0..img.height as usize).rev() {
-        for &p in &img.pixels[y * w..(y + 1) * w] {
-            out.extend_from_slice(&p.to_le_bytes());
-        }
-    }
-}
-
 /// Splits a picture's time into pieces of at most about [`HOLD`]: `(start, length)`.
 fn pieces(start: i64, end: i64) -> Vec<(i64, i64)> {
     let mut out = Vec::new();
@@ -670,15 +661,14 @@ fn make_mp4(
     } else {
         encoder::bitrate(plan.width, plan.height)
     };
-    let enc = Encoder::create_with(out, plan.width, plan.height, bitrate)?;
+    let mut enc = Encoder::create_with(out, plan.width, plan.height, bitrate)?;
     // Faster than recorded there are more than 30 frames per second: thin them out. Otherwise
     // keep them all, up to 60.
     let mut sampler = Sampler::new(if edits.speed > 100 { FRAME_100NS } else { FRAME_100NS / 2 });
-    let mut bytes = Vec::new();
     let mut add = |shot: Shot| -> Result<(), ExportError> {
-        bottom_up_bytes(&plan.frame(&shot.image), &mut bytes);
+        let frame = plan.frame(&shot.image);
         for (time, length) in pieces(shot.start, shot.end) {
-            enc.write(&bytes, time, length)?;
+            enc.write(&frame.pixels, time, length)?;
         }
         Ok(())
     };
@@ -796,7 +786,7 @@ mod tests {
         assert_eq!(p.edits.visible(1921, 1081), Rect::new(0, 0, 1920, 1080));
         e.crop = Some(Rect::new(3, 3, 11, 101));
         let p = plan(1921, 1081, &e, 1280, 720, true);
-        assert_eq!((p.width, p.height), (40, 400));
+        assert_eq!((p.width, p.height), (50, 500));
         let p = plan(1921, 1081, &e, 1280, 720, false);
         assert_eq!((p.width, p.height), (11, 101));
     }
@@ -861,6 +851,42 @@ mod tests {
         assert_eq!(a.extension(), dest.extension());
     }
 
+    /// Colours and shapes come back right at sizes that the codec has to pad.
+    #[test]
+    fn mp4_keeps_colours_at_any_size() {
+        const COLORS: [u32; 4] = [0xFFE8_1124, 0xFF00_78D7, 0xFFFF_FFFF, 0xFF10_7C10];
+        let _mf = MfThread::start();
+        for (w, h) in [(130u32, 66u32), (366, 200), (1000, 574), (600, 700)] {
+            let path = std::env::temp_dir().join(format!("kirie-size-{w}-{h}-{}.mp4", std::process::id()));
+            let Ok(mut enc) = Encoder::create(&path, w, h) else {
+                eprintln!("no H.264 encoder: skipped");
+                return;
+            };
+            // Four blocks.
+            let at = |x: u32, y: u32| COLORS[((y * 2 / h) * 2 + x * 2 / w) as usize];
+            let px: Vec<u32> = (0..w * h).map(|i| at(i % w, i / w)).collect();
+            // Gaps between frames stay gaps.
+            for t in [0, 1, 2, 17, 32] {
+                enc.write(&px, t * FRAME_100NS, FRAME_100NS).unwrap();
+            }
+            enc.finish().unwrap();
+            let mut dec = Decoder::open(&path).unwrap();
+            assert_eq!((dec.width, dec.height), (w, h));
+            let mut times = Vec::new();
+            while let Some(f) = dec.next_frame().unwrap() {
+                times.push((f.time + FRAME_100NS / 2) / FRAME_100NS);
+                for (x, y) in [(8, 8), (w - 3, 8), (8, h - 3), (w - 3, h - 3), (w / 4, h / 4), (w * 3 / 4, h * 3 / 4)] {
+                    let (got, want) = (rgb(f.image.get(x, y)), rgb(at(x, y)));
+                    let off = (0..3).map(|i| got[i].abs_diff(want[i])).max().unwrap();
+                    assert!(off <= 12, "{w}x{h} at {x},{y}: {got:?} {want:?}");
+                }
+            }
+            assert_eq!(times, [0, 1, 2, 17, 32], "{w}x{h}");
+            drop(dec);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     /// A real MP4 (red, green and blue seconds) without its middle, at double speed.
     #[test]
     fn mp4_is_cut_and_sped_up() {
@@ -869,7 +895,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kirie-mp4-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (dir.join("src.mp4"), dir.join("out.mp4"));
-        let Ok(enc) = Encoder::create(&src, 320, 240) else {
+        let Ok(mut enc) = Encoder::create(&src, 320, 240) else {
             // Windows editions without the media features have no H.264 encoder.
             eprintln!("no H.264 encoder: skipped");
             let _ = std::fs::remove_dir_all(&dir);
@@ -877,8 +903,7 @@ mod tests {
         };
         for i in 0..90i64 {
             let color = [0xFFFF_0000u32, 0xFF00_FF00, 0xFF00_00FF][(i / 30) as usize];
-            let bytes: Vec<u8> = (0..320 * 240).flat_map(|_| color.to_le_bytes()).collect();
-            enc.write(&bytes, i * FRAME_100NS, FRAME_100NS).unwrap();
+            enc.write(&[color; 320 * 240], i * FRAME_100NS, FRAME_100NS).unwrap();
         }
         enc.finish().unwrap();
         let mut edits = EditList::whole(3 * S);

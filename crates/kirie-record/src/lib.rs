@@ -19,6 +19,7 @@ mod session;
 pub mod strings;
 pub mod strip;
 mod worker;
+mod yuv;
 
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
