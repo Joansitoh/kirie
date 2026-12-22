@@ -22,7 +22,7 @@ snipping workflow in a single, tiny executable that starts instantly and stays o
 
 - **Instant.** No runtime, no web view, no GPU device to spin up: the overlay is on screen a few
   milliseconds after you press the shortcut.
-- **Light.** One self-contained `kirie.exe` of 1.5 MB, idling at about 11 MB of RAM in the tray
+- **Light.** One self-contained `kirie.exe` of 2 MB, idling at about 11 MB of RAM in the tray
   (see [Kirie vs. Snipping Tool](#kirie-vs-the-windows-snipping-tool)).
 - **Familiar.** Same modes, shortcuts and flow as the built-in Windows 11 snipping experience,
   with a Fluent look (Mica, rounded corners, light/dark themes).
@@ -151,16 +151,16 @@ while closed. Kirie is a normal app, so it keeps a small tray process alive to o
 
 ### Disk space
 
-| | Kirie 0.2 | Snipping Tool 11.2610 |
+| | Kirie 0.3 | Snipping Tool 11.2610 |
 |---|---:|---:|
-| Application | **1.5 MB** (1 file) | 584.5 MB (338 files) |
+| Application | **2.0 MB** (1 file) | 584.5 MB (338 files) |
 | Required frameworks | none | ≈ 152 MB² |
-| **Total** | **1.5 MB** | **≈ 736 MB** |
+| **Total** | **2.0 MB** | **≈ 736 MB** |
 
 ² Windows App Runtime (120.1 MB), WinUI 2.8 (16.0 MB) and the VC++ UWP runtimes (15.7 MB).
 They are shared with other Store apps, so not all of it is the Snipping Tool's alone.
 
-That is roughly **8× less memory** with the editor open and **~490× less disk**.
+That is roughly **8× less memory** with the editor open and **~370× less disk**.
 
 ### Features
 
