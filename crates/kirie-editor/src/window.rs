@@ -3900,3 +3900,27 @@ fn confirm_close(hwnd: HWND) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrunk_image_refreshes_only_what_changed() {
+        let image = (200, 120);
+        let mut src: Vec<u32> = (0..200 * 120u32).map(|i| 0xFF00_0000 | i.wrapping_mul(2_654_435)).collect();
+        // Two thirds of the size, partly out of sight.
+        let (dest, vis) = (Rect::new(-20, 10, 134, 80), Rect::new(0, 10, 100, 60));
+        let mut kept = Some(Shrunk::refresh(None, &src, image, Rect::default(), dest, vis));
+        for dirty in [Rect::new(50, 30, 1, 1), Rect::new(0, 0, 200, 3), Rect::new(141, 77, 30, 40)] {
+            for y in dirty.y..dirty.bottom() {
+                for x in dirty.x..dirty.right() {
+                    src[(y * 200 + x) as usize] ^= 0x00FF_FFFF;
+                }
+            }
+            kept = Some(Shrunk::refresh(kept.take(), &src, image, dirty, dest, vis));
+            let fresh = Shrunk::refresh(None, &src, image, Rect::default(), dest, vis);
+            assert!(kept.as_ref().is_some_and(|k| k.pixels == fresh.pixels), "{dirty:?}");
+        }
+    }
+}
