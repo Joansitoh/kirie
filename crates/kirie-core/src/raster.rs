@@ -424,7 +424,15 @@ impl<'a> Canvas<'a> {
 
     /// Like [`Canvas::fill_cov`] for shapes made from a rounded rectangle: at least `depth`
     /// inside of it the coverage is `inner`, so only the border needs `cov`.
-    fn fill_rounded(&mut self, rr: RoundRect, bbox: Rect, depth: f32, inner: f32, color: Color, cov: impl Fn(f32) -> f32) {
+    fn fill_rounded(
+        &mut self,
+        rr: RoundRect,
+        bbox: Rect,
+        depth: f32,
+        inner: f32,
+        color: Color,
+        cov: impl Fn(f32) -> f32,
+    ) {
         let b = bbox.intersect(&self.clip);
         if b.is_empty() {
             return;
@@ -596,12 +604,7 @@ impl Mask {
     }
 
     /// Like [`Mask::apply`] when only the pixels `span(y)` (start, end) of each row can be covered.
-    fn apply_spans(
-        &mut self,
-        bbox: Rect,
-        span: impl Fn(i32) -> (i32, i32),
-        cov: impl Fn(f32, f32) -> f32,
-    ) -> Rect {
+    fn apply_spans(&mut self, bbox: Rect, span: impl Fn(i32) -> (i32, i32), cov: impl Fn(f32, f32) -> f32) -> Rect {
         let r = bbox.intersect(&self.rect);
         if r.is_empty() {
             return r;
@@ -790,15 +793,19 @@ mod tests {
     #[test]
     fn rounded_shapes_match_their_definition() {
         let color = Color::argb(0xC0, 0x20, 0x90, 0xF0);
-        for (x, y, w, h, r) in
-            [(5.0, 4.0, 40.0, 30.0, 6.0), (3.3, 7.6, 41.5, 12.2, 9.0), (2.5, 2.5, 50.0, 40.0, 0.0), (9.0, 9.0, 3.0, 2.0, 5.0)]
-        {
+        for (x, y, w, h, r) in [
+            (5.0, 4.0, 40.0, 30.0, 6.0),
+            (3.3, 7.6, 41.5, 12.2, 9.0),
+            (2.5, 2.5, 50.0, 40.0, 0.0),
+            (9.0, 9.0, 3.0, 2.0, 5.0),
+        ] {
             let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
             let sd = |px: f32, py: f32| sd_round_rect(px, py, cx, cy, hw, hh, r);
             for color in [color, color.with_alpha(255)] {
                 let mut want = vec![0xFF80_4020u32; 60 * 50];
                 let mut got = want.clone();
-                Canvas::new(&mut want, 60, 50).fill_cov(bbox_f(x, y, x + w, y + h), color, |a, b| cov_from_sd(sd(a, b)));
+                Canvas::new(&mut want, 60, 50)
+                    .fill_cov(bbox_f(x, y, x + w, y + h), color, |a, b| cov_from_sd(sd(a, b)));
                 Canvas::new(&mut got, 60, 50).fill_round_rect(x, y, w, h, r, color);
                 assert!(want == got, "fill {x} {y} {w} {h} {r}");
                 Canvas::new(&mut want, 60, 50).fill_cov(bbox_f(x, y, x + w, y + h), color, |a, b| {

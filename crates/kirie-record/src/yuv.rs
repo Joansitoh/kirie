@@ -182,16 +182,8 @@ pub fn from_nv12(src: &Nv12, w: u32, matrix: Matrix, full_range: bool, out: &mut
 mod tests {
     use super::*;
 
-    const COLORS: [u32; 8] = [
-        0xFFFF_0000,
-        0xFF00_FF00,
-        0xFF00_00FF,
-        0xFFFF_FFFF,
-        0xFF00_0000,
-        0xFF80_8080,
-        0xFF00_78D7,
-        0xFFE8_1124,
-    ];
+    const COLORS: [u32; 8] =
+        [0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0xFFFF_FFFF, 0xFF00_0000, 0xFF80_8080, 0xFF00_78D7, 0xFFE8_1124];
 
     #[test]
     fn known_values() {

@@ -9,11 +9,11 @@ use kirie_core::i18n::t;
 use kirie_core::icons::{self, Icon};
 use kirie_core::raster::polygon_mask;
 use kirie_core::raster::{over, Canvas, Color, Mask, Rect};
+use kirie_core::scale::scale_part;
 use kirie_core::settings::{self, SnipMode, DELAYS};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, show_menu_right, MenuItem};
-use kirie_core::scale::scale_part;
 use kirie_core::win::{
     create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point, rect_from_win,
     set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE,

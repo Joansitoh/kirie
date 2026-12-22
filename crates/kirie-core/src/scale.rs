@@ -71,7 +71,14 @@ fn average(px: &[u32], weights: &[u16]) -> u32 {
 
 /// Makes the part `area` of the `w`×`h` picture `src` resized to `tw`×`th`, into the top-left
 /// corner of `out`, whose rows are `stride` pixels apart.
-pub fn scale_part(src: &[u32], (w, h): (usize, usize), (tw, th): (usize, usize), area: Rect, out: &mut [u32], stride: usize) {
+pub fn scale_part(
+    src: &[u32],
+    (w, h): (usize, usize),
+    (tw, th): (usize, usize),
+    area: Rect,
+    out: &mut [u32],
+    stride: usize,
+) {
     let area = area.intersect(&Rect::new(0, 0, tw as i32, th as i32));
     if area.is_empty() || w == 0 || h == 0 {
         return;
