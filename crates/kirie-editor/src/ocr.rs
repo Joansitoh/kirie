@@ -230,6 +230,11 @@ fn retry(engine: &OcrEngine, flat: &Image, piece: Rect, max_dim: u32) -> Vec<Lin
     Vec::new()
 }
 
+/// Another engine for the same language.
+fn twin(engine: &OcrEngine) -> windows::core::Result<OcrEngine> {
+    OcrEngine::TryCreateFromLanguage(&engine.RecognizerLanguage()?)
+}
+
 /// Reads the skipped pieces, several at a time. The results keep the order of `pieces`.
 fn retry_all(engine: &OcrEngine, flat: &Image, pieces: &[Rect], max_dim: u32) -> Vec<Vec<Line>> {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -242,11 +247,12 @@ fn retry_all(engine: &OcrEngine, flat: &Image, pieces: &[Rect], max_dim: u32) ->
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                // The calling thread keeps COM's multithreaded apartment alive meanwhile.
+                // An engine does one thing at a time: calls that overlap fail.
+                let Ok(engine) = twin(engine) else { return };
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(piece) = pieces.get(i) else { break };
-                    let found = retry(engine, flat, *piece, max_dim);
+                    let found = retry(&engine, flat, *piece, max_dim);
                     if let Ok(mut r) = results.lock() {
                         r[i] = found;
                     }
@@ -324,5 +330,24 @@ mod tests {
             // Server editions come without recognizers.
             other => eprintln!("text recognition is not available ({other:?}): skipped"),
         }
+    }
+
+    #[test]
+    fn reading_together_changes_nothing() {
+        let mut img = Image::filled(420, 300, Color::hex(0x202020));
+        let mut c = Canvas::new(&mut img.pixels, 420, 300);
+        let mut text = TextRenderer::new();
+        for i in 0..10 {
+            let line = format!("Folder number {i} saved correctly");
+            text.draw(&mut c, &line, Rect::new(10, 6 + 28 * i, 400, 22), 13, NORMAL, Color::WHITE, Align::Left);
+        }
+        let Ok(Some(engine)) = engine() else {
+            eprintln!("text recognition is not available: skipped");
+            return;
+        };
+        let pieces: Vec<Rect> = (0..10).map(|i| Rect::new(10, 6 + 28 * i, 300, 22)).collect();
+        let alone: Vec<_> = pieces.iter().map(|p| retry(&engine, &img, *p, 4096)).collect();
+        assert!(alone.iter().all(|l| !l.is_empty()));
+        assert_eq!(retry_all(&engine, &img, &pieces, 4096), alone);
     }
 }
