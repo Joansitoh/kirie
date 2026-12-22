@@ -269,3 +269,29 @@ fn read(engine: &OcrEngine, img: &Image, k: f64, max_dim: u32) -> windows::core:
     }
     Ok(lines)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kirie_core::raster::{Canvas, Rect};
+    use kirie_core::text::{Align, TextRenderer, NORMAL};
+
+    /// Small light-on-dark interface text, the hardest usual case.
+    #[test]
+    fn reads_small_text() {
+        let mut img = Image::filled(320, 60, Color::hex(0x202020));
+        let mut c = Canvas::new(&mut img.pixels, 320, 60);
+        let mut text = TextRenderer::new();
+        for (i, line) in ["Settings saved correctly", "Select another folder"].iter().enumerate() {
+            text.draw(&mut c, line, Rect::new(10, 6 + 24 * i as i32, 300, 22), 13, NORMAL, Color::WHITE, Align::Left);
+        }
+        match recognize(&img) {
+            Outcome::Text(t) => {
+                let found = t.text_of(0..=99, |_| false);
+                assert_eq!(found, "Settings saved correctly\nSelect another folder");
+            }
+            // Server editions come without recognizers.
+            other => eprintln!("text recognition is not available ({other:?}): skipped"),
+        }
+    }
+}

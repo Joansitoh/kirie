@@ -286,7 +286,7 @@ impl OcrText {
                 let mut cells: Vec<(RectF, String)> = Vec::new();
                 for w in row {
                     match cells.last_mut() {
-                        Some((r, text)) if w.rect.x - r.right() < r.h.max(w.rect.h) * 0.9 => {
+                        Some((r, text)) if w.rect.x - r.right() < r.h.max(w.rect.h) * 1.3 => {
                             *r = r.union(&w.rect);
                             text.push(' ');
                             text.push_str(&w.text);

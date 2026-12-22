@@ -860,4 +860,49 @@ mod tests {
         assert_eq!(a.parent(), dest.parent());
         assert_eq!(a.extension(), dest.extension());
     }
+
+    /// A real MP4 (red, green and blue seconds) without its middle, at double speed.
+    #[test]
+    fn mp4_is_cut_and_sped_up() {
+        const S: i64 = 10_000_000;
+        let _mf = MfThread::start();
+        let dir = std::env::temp_dir().join(format!("kirie-mp4-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, out) = (dir.join("src.mp4"), dir.join("out.mp4"));
+        let Ok(enc) = Encoder::create(&src, 320, 240) else {
+            // Windows editions without the media features have no H.264 encoder.
+            eprintln!("no H.264 encoder: skipped");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        for i in 0..90i64 {
+            let color = [0xFFFF_0000u32, 0xFF00_FF00, 0xFF00_00FF][(i / 30) as usize];
+            let bytes: Vec<u8> = (0..320 * 240).flat_map(|_| color.to_le_bytes()).collect();
+            enc.write(&bytes, i * FRAME_100NS, FRAME_100NS).unwrap();
+        }
+        enc.finish().unwrap();
+        let mut edits = EditList::whole(3 * S);
+        assert!(edits.split(S) && edits.split(2 * S) && edits.remove(1));
+        edits.set_speed(200);
+        edits.crop = Some(Rect::new(10, 10, 200, 100));
+        convert(&src, &out, Target::Mp4, &edits, &|_| true).unwrap();
+        let mut dec = Decoder::open(&out).unwrap();
+        assert_eq!((dec.width, dec.height), (200, 100));
+        assert!((dec.duration - S).abs() < S / 5, "duration {}", dec.duration);
+        let strongest = |img: &Image| {
+            let p = img.get(img.width / 2, img.height / 2);
+            let c = rgb(p);
+            (0..3).max_by_key(|&i| c[i]).unwrap()
+        };
+        let first = dec.frame_at(S / 10).unwrap().unwrap();
+        assert_eq!(strongest(&first.image), 0);
+        let last = dec.frame_at(S * 9 / 10).unwrap().unwrap();
+        assert_eq!(strongest(&last.image), 2);
+        dec.seek(0).unwrap();
+        while let Some(f) = dec.next_frame().unwrap() {
+            assert_ne!(strongest(&f.image), 1, "the cut part shows at {}", f.time);
+        }
+        drop(dec);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
