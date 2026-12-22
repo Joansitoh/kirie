@@ -52,7 +52,7 @@ options are in Settings at any time.
 
 ```powershell
 # Install a specific version without prompts
-$env:KIRIE_VERSION = '0.3.0'; $env:KIRIE_YES = '1'
+$env:KIRIE_VERSION = '0.3.1'; $env:KIRIE_YES = '1'
 irm https://raw.githubusercontent.com/Joansitoh/kirie/main/install.ps1 | iex
 
 # Uninstall (add -Purge to also remove settings)
@@ -268,6 +268,8 @@ sequenceDiagram
   Windows offers no plain C API: OCR (`Windows.Media.Ocr`), the share sheet and Media Foundation.
 - **Media Foundation for video.** Recordings are H.264 MP4 encoded by the codec that ships with
   Windows, and the player and exporters decode them with the same API, so no FFmpeg is bundled.
+  Frames are handed over as NV12, to the hardware encoder when there is one, and a screen that
+  does not change is only encoded twice a second.
   GIFs store only the part of each frame that changed and merge identical frames, which keeps a
   typical screen recording in the tens of kilobytes per second.
 - **OCR on enlarged text.** The Windows engine misreads interface text at its real size. Kirie
