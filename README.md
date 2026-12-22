@@ -52,7 +52,7 @@ options are in Settings at any time.
 
 ```powershell
 # Install a specific version without prompts
-$env:KIRIE_VERSION = '0.2.2'; $env:KIRIE_YES = '1'
+$env:KIRIE_VERSION = '0.3.0'; $env:KIRIE_YES = '1'
 irm https://raw.githubusercontent.com/Joansitoh/kirie/main/install.ps1 | iex
 
 # Uninstall (add -Purge to also remove settings)

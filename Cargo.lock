@@ -168,7 +168,7 @@ checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "kirie"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "kirie-capture",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "kirie-capture"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "kirie-core",
  "windows-sys 0.59.0",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "kirie-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "gif",
  "jpeg-decoder",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "kirie-editor"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "kirie-core",
  "kirie-record",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "kirie-overlay"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "kirie-capture",
  "kirie-core",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "kirie-record"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "color_quant",
  "gif",
