@@ -106,9 +106,9 @@ pub fn insert_line(lines: &mut Vec<Line>, words: Line) {
         return;
     }
     // Lines in another column do not count.
-    let below = lines.iter().position(|l| {
-        line_box(l).is_some_and(|a| a.center().1 > b.center().1 && a.x < b.right() && b.x < a.right())
-    });
+    let below = lines
+        .iter()
+        .position(|l| line_box(l).is_some_and(|a| a.center().1 > b.center().1 && a.x < b.right() && b.x < a.right()));
     lines.insert(below.unwrap_or(lines.len()), words);
 }
 

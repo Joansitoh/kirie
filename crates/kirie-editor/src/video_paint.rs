@@ -164,16 +164,7 @@ impl VideoView {
         }
     }
 
-    fn paint_glyph(
-        &self,
-        c: &mut Canvas,
-        text: &mut TextRenderer,
-        a: Act,
-        r: Rect,
-        fg: Color,
-        pal: &Palette,
-        d: u32,
-    ) {
+    fn paint_glyph(&self, c: &mut Canvas, text: &mut TextRenderer, a: Act, r: Rect, fg: Color, pal: &Palette, d: u32) {
         let size = dpf(16.0, d);
         let icon = match a {
             Act::Play => {

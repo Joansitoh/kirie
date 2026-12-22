@@ -215,13 +215,9 @@ pub fn missed_text(img: &Image, words: &[RectF]) -> Vec<Rect> {
             }
         }
         // From cells to the exact ink.
-        let cells = Rect::from_ltrb(
-            (x0 * CELL) as i32,
-            (y0 * CELL) as i32,
-            ((x1 + 1) * CELL) as i32,
-            ((y1 + 1) * CELL) as i32,
-        )
-        .intersect(&bounds);
+        let cells =
+            Rect::from_ltrb((x0 * CELL) as i32, (y0 * CELL) as i32, ((x1 + 1) * CELL) as i32, ((y1 + 1) * CELL) as i32)
+                .intersect(&bounds);
         if let Some(b) = ink_bounds(&ink, w, cells) {
             if b.h <= *TEXT_H.end() {
                 boxes.push(b);

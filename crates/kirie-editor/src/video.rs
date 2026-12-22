@@ -73,8 +73,7 @@ const SPEEDS: [u32; 8] = [25, 50, 75, 100, 125, 150, 200, 400];
 /// File extensions the editor opens as videos: MP4, and GIFs with more than one frame.
 pub fn is_video(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    ext.eq_ignore_ascii_case("mp4")
-        || (ext.eq_ignore_ascii_case("gif") && kirie_record::decoder::is_animated_gif(path))
+    ext.eq_ignore_ascii_case("mp4") || (ext.eq_ignore_ascii_case("gif") && kirie_record::decoder::is_animated_gif(path))
 }
 
 // --- Formats -----------------------------------------------------------------------------------
@@ -204,15 +203,34 @@ enum Part {
 enum Drag {
     None,
     /// Moving the playhead; whether to resume playing afterwards.
-    Scrub { resume: bool },
+    Scrub {
+        resume: bool,
+    },
     /// Trimming one side of a part. `grab` is the distance from the edge to the pointer.
-    Edge { part: usize, start: bool, grab: i32, before: EditList },
+    Edge {
+        part: usize,
+        start: bool,
+        grab: i32,
+        before: EditList,
+    },
     /// Changing the crop rectangle, `rect` when the drag started.
-    Crop { grip: Grip, from: (i32, i32), rect: Rect },
+    Crop {
+        grip: Grip,
+        from: (i32, i32),
+        rect: Rect,
+    },
     /// Drawing a new hidden area from this point (source pixels).
-    NewArea { from: (i32, i32) },
+    NewArea {
+        from: (i32, i32),
+    },
     /// Moving or resizing a hidden area.
-    Area { index: usize, grip: Grip, from: (i32, i32), rect: Rect, before: EditList },
+    Area {
+        index: usize,
+        grip: Grip,
+        from: (i32, i32),
+        rect: Rect,
+        before: EditList,
+    },
 }
 
 #[derive(Default)]
@@ -379,7 +397,18 @@ impl VideoView {
         };
         let (gap, sep) = (dp(4.0, d), dp(17.0, d));
         let width = |v: &[(Act, i32, bool)]| -> i32 {
-            v.iter().enumerate().map(|(i, it)| it.1 + if i == 0 { 0 } else if it.2 { sep } else { gap }).sum()
+            v.iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    it.1 + if i == 0 {
+                        0
+                    } else if it.2 {
+                        sep
+                    } else {
+                        gap
+                    }
+                })
+                .sum()
         };
         let room = row.right() - l.time.right() - dp(8.0, d);
         for act in [Act::Reset, Act::Redo, Act::Hide, Act::RemoveArea] {

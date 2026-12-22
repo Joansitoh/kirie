@@ -3454,15 +3454,7 @@ impl WindowProc for Editor {
 
 fn toolbar_menu(hwnd: HWND, cmd: Cmd, anchor: Rect) {
     let Some((pal, dpi, has_doc, ruler, prot, zoom, has_vid)) = with_editor(hwnd, |e| {
-        (
-            e.pal,
-            e.dpi,
-            e.doc.is_some(),
-            e.ruler.is_some(),
-            e.protractor.is_some(),
-            e.zoom,
-            e.vid.is_some(),
-        )
+        (e.pal, e.dpi, e.doc.is_some(), e.ruler.is_some(), e.protractor.is_some(), e.zoom, e.vid.is_some())
     }) else {
         return;
     };
@@ -3574,8 +3566,9 @@ fn ink_flyout(hwnd: HWND, tool: Tool, anchor: Rect) {
     let fl = match tool {
         Tool::Highlighter => InkFlyout::new(&HIGHLIGHTER_COLORS, s.highlighter_color, s.highlighter_size, 4, 48),
         Tool::Shape => InkFlyout::new(&PEN_COLORS, prefs.color, prefs.size, 1, 24),
-        Tool::Text => InkFlyout::new(&PEN_COLORS, marks.color, marks.text_size, TEXT_SIZE_MIN, TEXT_SIZE_MAX)
-            .sample(Sample::Text),
+        Tool::Text => {
+            InkFlyout::new(&PEN_COLORS, marks.color, marks.text_size, TEXT_SIZE_MIN, TEXT_SIZE_MAX).sample(Sample::Text)
+        }
         Tool::Step => InkFlyout::new(&PEN_COLORS, marks.color, marks.step_size, 16, 72).sample(Sample::Step),
         _ => InkFlyout::new(&PEN_COLORS, s.pen_color, s.pen_size, 1, 24),
     };
