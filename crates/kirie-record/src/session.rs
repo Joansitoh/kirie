@@ -42,9 +42,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowDisplayAffinity, SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_DROPSHADOW, HTCAPTION, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MA_NOACTIVATE,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::encoder::{MAX_H, MAX_W, MIN_SIDE};
@@ -391,8 +391,7 @@ fn set_cmd(phase: Phase, cmd: u8) {
 }
 
 fn begin_countdown() {
-    let Some((region, shape, pal, dpi, bar, edit)) =
-        with(|s| (s.region, s.shape.clone(), s.pal, s.dpi, s.bar, s.edit))
+    let Some((region, shape, pal, dpi, bar, edit)) = with(|s| (s.region, s.shape.clone(), s.pal, s.dpi, s.bar, s.edit))
     else {
         return;
     };
@@ -443,8 +442,7 @@ fn countdown_tick() {
 }
 
 fn begin_recording() {
-    let Some((region, shape, out, bar, shared)) =
-        with(|s| (s.region, s.shape.clone(), s.out, s.bar, s.shared.clone()))
+    let Some((region, shape, out, bar, shared)) = with(|s| (s.region, s.shape.clone(), s.out, s.bar, s.shared.clone()))
     else {
         return;
     };
@@ -897,9 +895,7 @@ impl WindowProc for EditWin {
                     let bounds = kirie_capture::virtual_screen();
                     let (dx, dy) = (p.x - p0.x, p.y - p0.y);
                     let r = match self.aspect.ratio() {
-                        Some(ratio) if grip & GRIP_MOVE == 0 => {
-                            drag_locked(r0, grip, dx, dy, ratio, bounds, MIN_SIZE)
-                        }
+                        Some(ratio) if grip & GRIP_MOVE == 0 => drag_locked(r0, grip, dx, dy, ratio, bounds, MIN_SIZE),
                         _ => drag_region(r0, grip, dx, dy, bounds, MIN_SIZE),
                     };
                     if r != self.region {

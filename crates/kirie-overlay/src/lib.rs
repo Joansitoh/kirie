@@ -1276,8 +1276,7 @@ impl Overlay {
 
     /// Where the menu of a button goes, and its items.
     fn menu_args(&self, b: Btn) -> (Rect, Vec<MenuItem>) {
-        let anchor =
-            self.buttons.iter().find(|(x, _)| *x == b).map(|(_, r)| self.screen_rect(*r)).unwrap_or_default();
+        let anchor = self.buttons.iter().find(|(x, _)| *x == b).map(|(_, r)| self.screen_rect(*r)).unwrap_or_default();
         let items = if b == Btn::Aspect {
             let all = Aspect::ALL.iter().enumerate();
             all.map(|(i, a)| MenuItem::new(i as u32 + 1, a.label()).checked(*a == self.aspect)).collect()
