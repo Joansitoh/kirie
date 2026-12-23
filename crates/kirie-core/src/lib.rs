@@ -4,9 +4,11 @@
 //! * [`text`]: GDI-backed glyph rendering into the rasterizer.
 //! * [`icons`]: Kirie's own vector icon set and logo.
 //! * [`theme`], [`i18n`], [`settings`]: look, language and persisted preferences.
+//! * [`aspect`]: fixed proportions for selections.
 //! * [`win`], [`clipboard`], [`encode`], [`output`], [`paths`], [`appname`]: Win32 plumbing.
 
 pub mod appname;
+pub mod aspect;
 pub mod clipboard;
 pub mod encode;
 pub mod hotkey;
@@ -24,6 +26,7 @@ pub mod ui;
 pub mod update;
 pub mod win;
 
+pub use aspect::Aspect;
 pub use image::Image;
 pub use raster::{Canvas, Color, Rect};
 pub use settings::{Settings, SnipMode};

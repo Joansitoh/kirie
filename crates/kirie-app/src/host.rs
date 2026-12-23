@@ -19,8 +19,8 @@ use kirie_core::win::{
     class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
-use kirie_core::{appname, encode, output, paths, update, Color, Image, Rect, SnipMode};
-use kirie_overlay::{Options, Outcome};
+use kirie_core::{appname, encode, output, paths, update, Aspect, Color, Image, Rect, SnipMode};
+use kirie_overlay::{Choices, Options, Outcome};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -750,7 +750,12 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
     paths::set_capture_app(app);
     // A text capture is always an immediate area snip and leaves the snip preferences alone.
     let opts = Options {
-        mode: mode.unwrap_or(s.mode),
+        choices: Choices {
+            mode: mode.unwrap_or(s.mode),
+            aspect: if text { Aspect::Free } else { s.aspect },
+            record_mode: s.record_mode,
+            record_aspect: s.record_aspect,
+        },
         delay: if text { 0 } else { s.delay },
         palette: current_palette(),
         show_delay: !text,
@@ -759,23 +764,29 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
         pointer: s.shot_pointer && !text,
         magnifier: s.magnifier,
     };
-    let outcome = kirie_overlay::select(&opts);
+    let (outcome, choices) = kirie_overlay::select(&opts);
     SNIPPING.with(|s| s.set(false));
-    match outcome {
-        Outcome::Cancelled { mode } => {
-            if !text {
-                settings::update(|s| s.mode = mode);
+    if !text {
+        // Full screen snips are taken at once: remembered, there would be no overlay next time.
+        let full = matches!(outcome, Outcome::Captured { mode: SnipMode::Full, .. });
+        settings::update(|s| {
+            if !full {
+                s.mode = choices.mode;
             }
+            s.aspect = choices.aspect;
+            s.record_mode = choices.record_mode;
+            s.record_aspect = choices.record_aspect;
+        });
+    }
+    match outcome {
+        Outcome::Cancelled => {
             if let Some(h) = editor {
                 restore_after_capture(h);
             }
         }
-        Outcome::Delay { secs, mode } => {
-            settings::update(|s| {
-                s.mode = mode;
-                s.delay = secs;
-            });
-            PENDING.with(|p| p.set(Some((source, Some(mode)))));
+        Outcome::Delay { secs } => {
+            settings::update(|s| s.delay = secs);
+            PENDING.with(|p| p.set(Some((source, Some(choices.mode)))));
             unsafe { SetTimer(host(), TIMER_DELAY, secs * 1000, None) };
         }
         Outcome::Captured { image, .. } if text => {
@@ -786,21 +797,21 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
             kirie_editor::extract_text(host(), WM_TEXT_DONE, image);
         }
         Outcome::Captured { image, mode, rect } => {
-            settings::update(|s| {
-                if mode != SnipMode::Full {
-                    s.mode = mode;
-                }
-                if matches!(mode, SnipMode::Rect | SnipMode::Window) {
-                    s.last_area = Some(rect);
-                }
-            });
+            if matches!(mode, SnipMode::Rect | SnipMode::Window) {
+                settings::update(|s| s.last_area = Some(rect));
+            }
             LAST_SNIP_RECT.with(|r| r.set(Some(rect)));
             deliver(image, editor);
         }
-        Outcome::Record { rect } => {
+        Outcome::Record { rect, shape, aspect, window } => {
+            if let Some(w) = window {
+                // What is recorded is the screen, so nothing else may cover the window.
+                kirie_core::win::force_foreground(w as HWND);
+            }
             // The editor stays hidden while recording and comes back afterwards.
             RECORD_EDITOR.with(|r| r.set(editor.map(|h| h as isize)));
-            if !kirie_record::start(rect, current_palette(), recording_done) {
+            let area = kirie_record::Area { rect, shape, aspect };
+            if !kirie_record::start(area, current_palette(), recording_done) {
                 if let Some(h) = RECORD_EDITOR.with(|r| r.take()) {
                     restore_after_capture(h as HWND);
                 }

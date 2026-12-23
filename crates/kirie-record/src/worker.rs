@@ -6,12 +6,14 @@
 //! While nothing moves on the screen there is nothing to encode: see [`Pace`].
 
 use std::mem::{size_of, zeroed};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kirie_core::raster::polygon_mask;
 use kirie_core::win::create_dib;
 use kirie_core::{Image, Rect};
 use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_LITE, MF_VERSION};
@@ -62,6 +64,9 @@ impl Shared {
 pub struct Job {
     /// Screen rectangle to record (physical pixels).
     pub region: Rect,
+    /// Outline of a freeform area, as fractions of the region: the rest of the frame is black.
+    /// Empty to record all of it.
+    pub shape: Vec<(f32, f32)>,
     /// Encoded frame size (even; smaller than the region when it had to be scaled down).
     pub out_w: u32,
     pub out_h: u32,
@@ -149,9 +154,11 @@ fn record(job: &Job) -> WorkerResult {
         Ok(e) => e,
         Err(e) => return WorkerResult::Failed(e.message()),
     };
-    let Some(mut grab) = Grabber::new(job.region, job.out_w as i32, job.out_h as i32, job.pointer) else {
+    let (w, h) = (job.out_w as i32, job.out_h as i32);
+    let Some(mut grab) = Grabber::new(job.region, w, h, job.pointer) else {
         return WorkerResult::Failed("CreateDIBSection".into());
     };
+    grab.hidden = outside(&job.shape, w, h);
     let timer = Pacer::new();
     let shared = &job.shared;
     // Active time = `acc` + time since `seg_start` while running.
@@ -286,6 +293,25 @@ impl Drop for Surface {
     }
 }
 
+/// Runs of pixels (in row order) of a `w`×`h` frame that `shape`, an outline in fractions of the
+/// frame, leaves out. None when there is no outline.
+fn outside(shape: &[(f32, f32)], w: i32, h: i32) -> Vec<Range<usize>> {
+    if shape.len() < 3 {
+        return Vec::new();
+    }
+    let pts: Vec<(f32, f32)> = shape.iter().map(|&(x, y)| (x * w as f32, y * h as f32)).collect();
+    let inside = polygon_mask(&pts, Rect::new(0, 0, w, h)).data;
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for part in inside.chunk_by(|a, b| a == b) {
+        if part[0] == 0 {
+            runs.push(at..at + part.len());
+        }
+        at += part.len();
+    }
+    runs
+}
+
 /// Persistent GDI capture surface for one region. Frames go to two bitmaps in turns, so each
 /// can be compared with the one before without copying it.
 struct Grabber {
@@ -302,6 +328,8 @@ struct Grabber {
     h: i32,
     /// Draw the mouse pointer on top of every frame.
     pointer: bool,
+    /// Runs of pixels painted black in every frame.
+    hidden: Vec<Range<usize>>,
     /// Hotspot of the last pointer shape seen.
     cursor: Option<(HCURSOR, i32, i32)>,
 }
@@ -324,7 +352,8 @@ impl Grabber {
                 SetStretchBltMode(mem, HALFTONE);
                 SetBrushOrgEx(mem, 0, 0, null_mut());
             }
-            Some(Grabber { screen, mem, frames, now: 0, grabbed: 0, old, src, w, h, pointer, cursor: None })
+            let hidden = Vec::new();
+            Some(Grabber { screen, mem, frames, now: 0, grabbed: 0, old, src, w, h, pointer, hidden, cursor: None })
         }
     }
 
@@ -349,6 +378,12 @@ impl Grabber {
                 self.draw_cursor();
             }
             GdiFlush();
+            if !self.hidden.is_empty() {
+                let frame = std::slice::from_raw_parts_mut(self.frames[self.now].bits, (self.w * self.h) as usize);
+                for run in &self.hidden {
+                    frame[run.clone()].fill(0);
+                }
+            }
         }
     }
 
@@ -441,6 +476,17 @@ mod tests {
         assert_eq!(times[..16], settling);
         assert_eq!(times[16..19], [31, 47, 60]);
         assert_eq!(times.len(), 16 + 2 + 16);
+    }
+
+    #[test]
+    fn only_the_outline_is_kept() {
+        assert!(outside(&[], 4, 4).is_empty());
+        // The left half of a 4x2 frame.
+        let half = [(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (0.0, 1.0)];
+        assert_eq!(outside(&half, 4, 2), [2..4, 6..8]);
+        // Runs go on from one row to the next.
+        let middle = [(0.25, 0.0), (0.75, 0.0), (0.75, 1.0), (0.25, 1.0)];
+        assert_eq!(outside(&middle, 4, 2), [0..1, 3..5, 7..8]);
     }
 
     #[test]

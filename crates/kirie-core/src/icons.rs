@@ -42,6 +42,7 @@ pub enum Icon {
     Scissors,
     Trash,
     Pin,
+    Aspect,
 }
 
 struct Pen<'a> {
@@ -285,6 +286,12 @@ fn shape(icon: Icon, p: &mut Pen) {
             p.l(5.0, 1.5, 11.0, 1.5);
             p.poly(&[(6.5, 1.5), (6.5, 5.5), (4.0, 9.0), (12.0, 9.0), (9.5, 5.5), (9.5, 1.5)], false);
             p.l(8.0, 9.0, 8.0, 14.5);
+        }
+        Icon::Aspect => {
+            // Frame with an arrowhead in two opposite corners.
+            p.rr(1.5, 2.5, 13.0, 11.0, 1.8);
+            p.poly(&[(4.5, 8.0), (4.5, 5.5), (7.0, 5.5)], false);
+            p.poly(&[(11.5, 8.0), (11.5, 10.5), (9.0, 10.5)], false);
         }
     }
 }
