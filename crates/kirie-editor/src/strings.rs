@@ -95,7 +95,9 @@ pub struct EdStrings {
     pub upd_downloading: &'static str,
     /// "{0}" is the version waiting to be installed.
     pub upd_ready: &'static str,
+    pub upd_restart: &'static str,
     pub upd_failed: &'static str,
+    pub upd_retry: &'static str,
 }
 
 static ES: EdStrings = EdStrings {
@@ -177,10 +179,12 @@ static ES: EdStrings = EdStrings {
     auto_update_desc: "Kirie descarga las versiones nuevas en segundo plano y las instala al reiniciar",
     upd_check: "Buscar actualizaciones",
     upd_checking: "Buscando actualizaciones…",
-    upd_uptodate: "Kirie está actualizado. Buscar de nuevo",
+    upd_uptodate: "Kirie está actualizado",
     upd_downloading: "Descargando la versión {0}…",
-    upd_ready: "Reiniciar para actualizar a la versión {0}",
-    upd_failed: "No se pudo comprobar. Reintentar",
+    upd_ready: "La versión {0} está lista para instalarse",
+    upd_restart: "Reiniciar para actualizar",
+    upd_failed: "No se pudo comprobar si hay actualizaciones",
+    upd_retry: "Reintentar",
 };
 
 static EN: EdStrings = EdStrings {
@@ -263,10 +267,12 @@ static EN: EdStrings = EdStrings {
     auto_update_desc: "Kirie downloads new versions in the background and installs them on restart",
     upd_check: "Check for updates",
     upd_checking: "Checking for updates…",
-    upd_uptodate: "Kirie is up to date. Check again",
+    upd_uptodate: "Kirie is up to date",
     upd_downloading: "Downloading version {0}…",
-    upd_ready: "Restart to update to version {0}",
-    upd_failed: "Could not check. Try again",
+    upd_ready: "Version {0} is ready to install",
+    upd_restart: "Restart to update",
+    upd_failed: "Could not check for updates",
+    upd_retry: "Try again",
 };
 
 /// Current string table.
