@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::aspect::Aspect;
 use crate::hotkey::{Hotkey, SHIFT, WIN};
 use crate::i18n::LangSetting;
 use crate::raster::{Color, Rect};
@@ -196,6 +197,11 @@ pub struct Settings {
     pub language: LangSetting,
     pub start_with_windows: bool,
     pub mode: SnipMode,
+    /// Proportion the selection rectangle of a snip is locked to.
+    pub aspect: Aspect,
+    /// How the area of a recording is selected.
+    pub record_mode: SnipMode,
+    pub record_aspect: Aspect,
     pub delay: u32,
     pub pen_color: Color,
     pub pen_size: u32,
@@ -252,6 +258,9 @@ impl Default for Settings {
             language: LangSetting::System,
             start_with_windows: false,
             mode: SnipMode::Rect,
+            aspect: Aspect::Free,
+            record_mode: SnipMode::Rect,
+            record_aspect: Aspect::Free,
             delay: 0,
             pen_color: Color::hex(0x000000),
             pen_size: 4,
@@ -369,6 +378,9 @@ impl Settings {
                 }
                 "start_with_windows" => s.start_with_windows = parse_bool(v).unwrap_or(s.start_with_windows),
                 "mode" => s.mode = SnipMode::parse(v).unwrap_or(s.mode),
+                "aspect" => s.aspect = Aspect::parse(v).unwrap_or(s.aspect),
+                "record_mode" => s.record_mode = SnipMode::parse(v).unwrap_or(s.record_mode),
+                "record_aspect" => s.record_aspect = Aspect::parse(v).unwrap_or(s.record_aspect),
                 "delay" => s.delay = v.parse::<u32>().ok().filter(|d| DELAYS.contains(d)).unwrap_or(s.delay),
                 "pen_color" => s.pen_color = Color::parse_hex(v).unwrap_or(s.pen_color),
                 "pen_size" => s.pen_size = v.parse::<u32>().map(|w| w.clamp(1, 48)).unwrap_or(s.pen_size),
@@ -436,6 +448,9 @@ impl Settings {
         kv("language", lang);
         kv("start_with_windows", b(self.start_with_windows));
         kv("mode", self.mode.key());
+        kv("aspect", self.aspect.key());
+        kv("record_mode", self.record_mode.key());
+        kv("record_aspect", self.record_aspect.key());
         kv("delay", &self.delay.to_string());
         kv("pen_color", &self.pen_color.to_hex_string());
         kv("pen_size", &self.pen_size.to_string());
@@ -507,6 +522,9 @@ mod tests {
         let mut s = Settings::default();
         s.auto_save = false;
         s.mode = SnipMode::Freeform;
+        s.aspect = Aspect::Square;
+        s.record_mode = SnipMode::Window;
+        s.record_aspect = Aspect::Vertical;
         s.delay = 5;
         s.theme = ThemeMode::Dark;
         s.language = LangSetting::En;
@@ -590,15 +608,17 @@ mod tests {
         let s = Settings::parse("");
         assert!(s.hotkey_record);
         assert!(s.record_auto_save);
+        assert_eq!((s.record_mode, s.record_aspect), (SnipMode::Rect, Aspect::Free));
         assert_eq!(s.video_copy, VideoCopy::Gif);
         assert_eq!(s.gif_quality, GifQuality::Balanced);
     }
 
     #[test]
     fn garbage_is_ignored() {
-        let s = Settings::parse("delay=7\nmode=banana\nnonsense\npen_size=999");
+        let s = Settings::parse("delay=7\nmode=banana\nnonsense\npen_size=999\nrecord_aspect=0:0");
         assert_eq!(s.delay, 0);
         assert_eq!(s.mode, SnipMode::Rect);
         assert_eq!(s.pen_size, 48);
+        assert_eq!(s.record_aspect, Aspect::Free);
     }
 }

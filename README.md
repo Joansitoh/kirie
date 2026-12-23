@@ -74,7 +74,7 @@ Prefer a manual install? Grab `kirie.exe` from the
 
 | | |
 |---|---|
-| **Snipping modes** | Rectangle, window, full screen (all monitors) and freeform |
+| **Snipping modes** | Rectangle, window, full screen (all monitors) and freeform. The rectangle can be locked to a proportion: 1:1, 4:3, 16:9, 4:5 or 9:16 |
 | **Overlay** | Frozen, dimmed copy of every monitor; per-monitor DPI aware; floating toolbar with modes, delay (none / 3 / 5 / 10 s) and close; <kbd>Esc</kbd> cancels. Hold <kbd>Ctrl</kbd> for a magnifier (or keep it always on in Settings), <kbd>C</kbd> copies the colour under the pointer, <kbd>Shift</kbd> makes a square, <kbd>Space</kbd> moves the selection |
 | **Repeat last area** | Captures the same rectangle again without selecting it: from the tray, with `--snip=last`, or with <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> once turned on in Settings |
 | **Shortcuts** | Global <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> (intercepted when Windows owns it) and optional <kbd>Print Screen</kbd>; snip, record and text-capture shortcuts can be re-recorded in settings |
@@ -83,7 +83,7 @@ Prefer a manual install? Grab `kirie.exe` from the
 | **Editor** | Ballpoint pen, highlighter, shapes (line, arrow, rectangle, ellipse), text, numbered steps, pixelate, eyedropper, stroke eraser, ruler and protractor, image crop, zoom, undo/redo, save as PNG / JPEG / GIF, copy, share, open with, print, drag & drop |
 | **Text actions** | OCR of the snip with selectable text, copy all (code keeps its indentation), copy as a table for spreadsheets, and *quick redact* of e-mail addresses and phone numbers |
 | **Pin to screen** | <kbd>Ctrl</kbd>+<kbd>T</kbd> floats the snip above every window; drag to move, wheel to zoom, <kbd>Ctrl</kbd>+wheel for opacity, right-click to copy, save or reopen it |
-| **Screen recording** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>: pick an area, move or resize it until you press *Start*, 3-2-1 countdown, pause / resume, H.264 MP4 (no audio yet); opens in the built-in player when done |
+| **Screen recording** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>: pick a rectangle (free or locked to a proportion), a window, a monitor or a freeform area (black around it); move, resize or change its proportion until you press *Start*, or <kbd>Esc</kbd> to close; 3-2-1 countdown, pause / resume, H.264 MP4 (no audio yet); opens in the built-in player when done |
 | **Video and GIF editor** | Under the player: trim, split, delete parts, crop, hide areas under a mosaic, change the speed (0.25× to 4×), with undo. Works on recordings, other MP4 files and animated GIFs, and never touches the original: edits are applied when copying, saving or sharing |
 | **Video formats** | **Copy** puts an animated GIF on the clipboard (pastes as a file in chats and browsers); the arrow next to it offers GIF, the original MP4, a light 720p MP4 or the current frame, and *Save as* GIF / light MP4. GIF quality: small (10 fps, 480 px), balanced (15 fps, 800 px) or high (24 fps, 1280 px) |
 | **Auto-save** | Separate folders for snips and recordings (change, reset, open), file-name patterns (prefix + date, compact, with the app name), PNG or JPEG, monthly sub-folders, and saving later edits back into the auto-saved file |
@@ -99,7 +99,8 @@ Prefer a manual install? Grab `kirie.exe` from the
 | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | New screen recording |
 | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | Capture text (OCR) to the clipboard |
 | <kbd>Print Screen</kbd> | New snip (when enabled in settings) |
-| <kbd>Esc</kbd> | Cancel the snip / crop |
+| <kbd>Esc</kbd> | Cancel the snip / crop, or a recording that has not started |
+| <kbd>R</kbd> | While selecting an area: next proportion (free, 1:1, 4:3, 16:9, 4:5, 9:16) |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> | New snip from the editor |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open an image or video |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save as |

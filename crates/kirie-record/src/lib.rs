@@ -27,7 +27,7 @@ use std::ptr::{null, null_mut};
 
 use kirie_core::theme::Palette;
 use kirie_core::win::{from_wide, wide};
-use kirie_core::{Image, Rect};
+use kirie_core::{Aspect, Image, Rect};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -36,6 +36,17 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 pub use session::{focus, is_active};
+
+/// What to record.
+pub struct Area {
+    /// Screen rectangle (physical pixels).
+    pub rect: Rect,
+    /// Outline of a freeform area, as fractions of `rect`: outside it the video is black. Empty
+    /// to record the whole rectangle.
+    pub shape: Vec<(f32, f32)>,
+    /// Proportion kept when the rectangle is resized before recording.
+    pub aspect: Aspect,
+}
 
 /// A finished video.
 pub struct Recording {
@@ -57,11 +68,11 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Starts a recording session for a screen rectangle (physical pixels). `on_done` runs on the
+/// Starts a recording session for an area of the screen. `on_done` runs on the
 /// UI thread, from the top-level message loop, when the session ends. Returns `false` when a
 /// session is already active (its bar is brought to the front) or the region is empty.
-pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
-    session::start(region, pal, on_done)
+pub fn start(area: Area, pal: Palette, on_done: fn(Outcome)) -> bool {
+    session::start(area, pal, on_done)
 }
 
 /// The recordings folder (custom, or `Videos\Screen Recordings` by default), created on

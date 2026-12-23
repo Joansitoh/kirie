@@ -5,40 +5,44 @@
 //! Until recording starts the region can still be adjusted: the frame is then a layered window
 //! with grips that moves (drag inside) and resizes (drag an edge or a corner), and the control
 //! bar follows it. Start swaps it for the thin frame, which lets clicks through to the apps.
+//! Until then Esc closes the session, whichever window has the keyboard.
 //!
 //! The session lives in a thread-local; window procedures only record what happened and queue
 //! the actual work with [`defer`], so no handler touches another window's state re-entrantly.
 
 use std::cell::RefCell;
 use std::mem::zeroed;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use kirie_core::aspect::{self, Ratio};
 use kirie_core::icons::{self, Icon};
-use kirie_core::raster::polygon_mask;
+use kirie_core::raster::{polygon_mask, Mask};
 use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::Palette;
-use kirie_core::ui::button_bg;
+use kirie_core::ui::{button_bg, popup_recently_closed, show_menu, MenuItem};
 use kirie_core::win::{
     create_window, defer, dp, dpf, dwm_set, force_foreground, handler, rect_from_win, set_corners, set_dark_mode,
     x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, DWMWA_BORDER_COLOR, DWMWCP_ROUND, WM_MOUSELEAVE,
 };
-use kirie_core::{Canvas, Color, Rect};
+use kirie_core::{Aspect, Canvas, Color, Rect};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CombineRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
-    ScreenToClient, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, PAINTSTRUCT, RGN_DIFF,
+    BeginPaint, ClientToScreen, CombineRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, ExtCreateRegion,
+    FillRect, InvalidateRect, ScreenToClient, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HRGN,
+    PAINTSTRUCT, RDH_RECTANGLES, RGN_DIFF,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN, VK_SPACE,
+    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_NOREPEAT, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GetClientRect, GetCursorPos, IsWindow, KillTimer, LoadCursorW, SetCursor, SetTimer,
     SetWindowDisplayAffinity, SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_DROPSHADOW, HTCAPTION, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MA_NOACTIVATE,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -46,12 +50,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::encoder::{MAX_H, MAX_W, MIN_SIDE};
 use crate::strings::s;
 use crate::worker::{self, Job, Shared, WorkerResult, CMD_DISCARD, CMD_PAUSE, CMD_RUN, CMD_STOP};
-use crate::{Outcome, Recording};
+use crate::{Area, Outcome, Recording};
 
 const WM_RECORD_DONE: u32 = WM_APP + 40;
 const TIMER_TICK: usize = 1;
 const TIMER_COUNT: usize = 2;
 const COUNTDOWN: u32 = 3;
+/// Id of the Esc shortcut of the control bar.
+const HOTKEY_ESC: i32 = 1;
 /// Smallest region recorded (smaller selections grow around their centre).
 const MIN_SIZE: i32 = MIN_SIDE as i32;
 
@@ -70,6 +76,7 @@ enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Btn {
     Start,
+    Aspect,
     Pause,
     Stop,
     Discard,
@@ -77,6 +84,13 @@ enum Btn {
 
 struct Session {
     region: Rect,
+    /// The region as last left by hand: other proportions are cut from it, so trying several
+    /// does not make it smaller and smaller.
+    base: Rect,
+    /// Outline of a freeform area, as fractions of the region (empty: all of it).
+    shape: Vec<(f32, f32)>,
+    /// Proportion kept while resizing.
+    aspect: Aspect,
     out: (u32, u32),
     pal: Palette,
     dpi: u32,
@@ -166,14 +180,26 @@ fn destroy(hwnd: HWND) {
     }
 }
 
-/// Starts a session for `region` (screen coordinates). Returns `false` if one is already
+/// Makes Esc reach the bar even when another window has the keyboard, as happens after a click
+/// outside it. Off once recording starts: the recorded apps need their Esc.
+fn watch_esc(bar: HWND, on: bool) {
+    unsafe {
+        if on {
+            RegisterHotKey(bar, HOTKEY_ESC, MOD_NOREPEAT, VK_ESCAPE as u32);
+        } else {
+            UnregisterHotKey(bar, HOTKEY_ESC);
+        }
+    }
+}
+
+/// Starts a session for `area`. Returns `false` if one is already
 /// running or the region is empty.
-pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
+pub fn start(area: Area, pal: Palette, on_done: fn(Outcome)) -> bool {
     if is_active() {
         focus();
         return false;
     }
-    let region = normalize_region(region, kirie_capture::virtual_screen());
+    let region = normalize_region(area.rect, kirie_capture::virtual_screen());
     if region.w < 2 || region.h < 2 {
         return false;
     }
@@ -181,8 +207,8 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
     let (cx, cy) = region.center();
     let mon = mons.iter().find(|m| m.rect.contains(cx, cy)).or_else(|| mons.first()).copied();
     let dpi = mon.map_or(96, |m| m.dpi);
-    let edit = create_edit(region, pal, dpi);
-    let bar = create_bar(region, pal, dpi);
+    let edit = create_edit(region, area.shape.clone(), area.aspect, pal, dpi);
+    let bar = create_bar(region, area.aspect, pal, dpi);
     if bar.is_null() {
         destroy(edit);
         return false;
@@ -190,6 +216,9 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
     SESSION.with(|s| {
         *s.borrow_mut() = Some(Session {
             region,
+            base: region,
+            shape: area.shape,
+            aspect: area.aspect,
             out: output_size(region.w, region.h),
             pal,
             dpi,
@@ -213,6 +242,7 @@ pub fn start(region: Rect, pal: Palette, on_done: fn(Outcome)) -> bool {
         ShowWindow(bar, SW_SHOW);
     }
     force_foreground(bar);
+    watch_esc(bar, true);
     true
 }
 
@@ -262,9 +292,62 @@ fn region_changed(region: Rect) {
     unsafe { SetWindowPos(bar, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
+/// The user moved or resized the region by hand.
+fn region_dragged(region: Rect) {
+    with(|s| s.base = region);
+    region_changed(region);
+}
+
+/// Shows the menu of proportions under its button.
+fn choose_aspect() {
+    if popup_recently_closed() {
+        return;
+    }
+    let Some((bar, pal, dpi, current)) = with(|s| (s.bar, s.pal, s.dpi, s.aspect)) else { return };
+    let button = unsafe { handler::<BarWin>(bar) }
+        .and_then(|b| b.buttons.iter().find(|(b, _)| *b == Btn::Aspect).map(|(_, r)| *r))
+        .unwrap_or_default();
+    let mut at = POINT { x: button.x, y: button.y };
+    unsafe { ClientToScreen(bar, &mut at) };
+    let all = Aspect::ALL.iter().enumerate();
+    let items = all.map(|(i, a)| MenuItem::new(i as u32 + 1, a.label()).checked(*a == current)).collect();
+    // Esc closes the menu meanwhile.
+    watch_esc(bar, false);
+    let chosen = show_menu(bar, Rect::new(at.x, at.y, button.w, button.h), items, pal, dpi);
+    if with(|s| s.bar == bar && s.phase == Phase::Ready) != Some(true) {
+        return;
+    }
+    watch_esc(bar, true);
+    force_foreground(bar);
+    if let Some(a) = chosen.and_then(|id| Aspect::ALL.get(id as usize - 1)) {
+        set_aspect(*a);
+    }
+}
+
+/// Gives the region another proportion (`Free` leaves it as it is).
+fn set_aspect(a: Aspect) {
+    let Some((edit, old, base)) = with(|s| {
+        s.aspect = a;
+        (s.edit, s.region, s.base)
+    }) else {
+        return;
+    };
+    let screen = kirie_capture::virtual_screen();
+    let region = a.ratio().map_or(old, |r| normalize_region(aspect::fit(base, r, screen, MIN_SIZE), screen));
+    if let Some(e) = unsafe { handler::<EditWin>(edit) } {
+        e.aspect = a;
+        e.region = region;
+        e.render(edit);
+    }
+    region_changed(region);
+    sync_ui();
+}
+
 /// Pushes the session phase to the frame colour and the control bar.
 fn sync_ui() {
-    let Some((phase, frame, bar, pal, shared)) = with(|s| (s.phase, s.frame, s.bar, s.pal, s.shared.clone())) else {
+    let Some((phase, frame, bar, pal, aspect, shared)) =
+        with(|s| (s.phase, s.frame, s.bar, s.pal, s.aspect, s.shared.clone()))
+    else {
         return;
     };
     let color = match phase {
@@ -278,6 +361,7 @@ fn sync_ui() {
     }
     if let Some(b) = unsafe { handler::<BarWin>(bar) } {
         b.phase = phase;
+        b.aspect = aspect;
         b.shared = shared;
         b.timer_text = elapsed_text(b.shared.elapsed());
         invalidate(bar);
@@ -288,6 +372,7 @@ fn click(b: Btn) {
     let Some(phase) = with(|s| s.phase) else { return };
     match (b, phase) {
         (Btn::Start, Phase::Ready) => begin_countdown(),
+        (Btn::Aspect, Phase::Ready) => choose_aspect(),
         (Btn::Pause, Phase::Recording) => set_cmd(Phase::Paused, CMD_PAUSE),
         (Btn::Pause, Phase::Paused) => set_cmd(Phase::Recording, CMD_RUN),
         (Btn::Stop, Phase::Recording | Phase::Paused) => stop(CMD_STOP),
@@ -306,11 +391,15 @@ fn set_cmd(phase: Phase, cmd: u8) {
 }
 
 fn begin_countdown() {
-    let Some((region, pal, dpi, bar, edit)) = with(|s| (s.region, s.pal, s.dpi, s.bar, s.edit)) else { return };
+    let Some((region, shape, pal, dpi, bar, edit)) =
+        with(|s| (s.region, s.shape.clone(), s.pal, s.dpi, s.bar, s.edit))
+    else {
+        return;
+    };
     // The region is final now: the adjustable frame gives way to the click-through one.
     let region = normalize_region(region, kirie_capture::virtual_screen());
     destroy(edit);
-    let frame = create_frame(region, frame_border(dpi));
+    let frame = create_frame(region, &shape, frame_border(dpi));
     let count = create_countdown(region, pal, dpi);
     with(|s| {
         s.region = region;
@@ -354,7 +443,12 @@ fn countdown_tick() {
 }
 
 fn begin_recording() {
-    let Some((region, out, bar, shared)) = with(|s| (s.region, s.out, s.bar, s.shared.clone())) else { return };
+    let Some((region, shape, out, bar, shared)) =
+        with(|s| (s.region, s.shape.clone(), s.out, s.bar, s.shared.clone()))
+    else {
+        return;
+    };
+    watch_esc(bar, false);
     let prefs = kirie_core::settings::current();
     let (auto_save, pointer) = (prefs.record_auto_save, prefs.record_pointer);
     with(|s| s.auto_save = auto_save);
@@ -366,8 +460,17 @@ fn begin_recording() {
     let stem = kirie_core::paths::auto_name(s().file_prefix);
     let path = kirie_core::paths::unique_path(&dir, &stem, "mp4");
     shared.set(CMD_RUN);
-    let job =
-        Job { region, out_w: out.0, out_h: out.1, path, pointer, shared, notify: bar as isize, msg: WM_RECORD_DONE };
+    let job = Job {
+        region,
+        shape,
+        out_w: out.0,
+        out_h: out.1,
+        path,
+        pointer,
+        shared,
+        notify: bar as isize,
+        msg: WM_RECORD_DONE,
+    };
     let handle = std::thread::Builder::new().name("kirie-record".into()).spawn(move || worker::run(job));
     match handle {
         Ok(h) => {
@@ -427,6 +530,7 @@ fn end(outcome: Outcome) {
         sess.shared.set(CMD_DISCARD);
         let _ = h.join();
     }
+    watch_esc(sess.bar, false);
     destroy(sess.count);
     destroy(sess.bar);
     destroy(sess.edit);
@@ -450,7 +554,50 @@ struct FrameWin {
     color: Color,
 }
 
-fn create_frame(region: Rect, border: i32) -> HWND {
+/// `shape` (fractions) laid over `r`.
+fn outline_points(shape: &[(f32, f32)], r: Rect) -> Vec<(f32, f32)> {
+    shape.iter().map(|&(x, y)| (r.x as f32 + x * r.w as f32, r.y as f32 + y * r.h as f32)).collect()
+}
+
+/// The pixels of a line `border` thick around the outside of `shape`, as one-pixel-high
+/// rectangles from top to bottom. The area it was drawn in is `w`×`h`, `border` pixels in.
+fn outline_rows(shape: &[(f32, f32)], w: i32, h: i32, border: i32) -> Vec<Rect> {
+    let all = Rect::new(0, 0, w + 2 * border, h + 2 * border);
+    let pts = outline_points(shape, Rect::new(border, border, w, h));
+    let mut line = Mask::new(all);
+    line.polyline(&pts, border as f32, true);
+    let inside = polygon_mask(&pts, all);
+    let mut rows = Vec::new();
+    for y in 0..all.h {
+        let mut from = None;
+        for x in 0..=all.w {
+            let on = line.get(x, y) >= 128 && inside.get(x, y) == 0;
+            match (on, from) {
+                (true, None) => from = Some(x),
+                (false, Some(x0)) => {
+                    rows.push(Rect::new(x0, y, x - x0, 1));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    rows
+}
+
+/// A region made of `rects`, sorted from top to bottom and left to right. Null if it fails.
+fn region_of(rects: &[Rect]) -> HRGN {
+    // RGNDATA: a header of 8 words (size, kind, count, bytes of rectangles, bounds), then the
+    // rectangles as left, top, right, bottom.
+    let bounds = rects.iter().fold(Rect::default(), |b, r| b.union(r));
+    let mut data = vec![32, RDH_RECTANGLES as i32, rects.len() as i32, rects.len() as i32 * 16];
+    for r in std::iter::once(&bounds).chain(rects) {
+        data.extend([r.x, r.y, r.right(), r.bottom()]);
+    }
+    unsafe { ExtCreateRegion(null(), data.len() as u32 * 4, data.as_ptr().cast()) }
+}
+
+fn create_frame(region: Rect, shape: &[(f32, f32)], border: i32) -> HWND {
     let outer = region.inflate(border);
     let hwnd = create_window(
         &WindowSpec {
@@ -471,10 +618,16 @@ fn create_frame(region: Rect, border: i32) -> HWND {
     }
     unsafe {
         // Only the border belongs to the window: the inside stays fully interactive.
-        let rgn = CreateRectRgn(0, 0, outer.w, outer.h);
-        let hole = CreateRectRgn(border, border, outer.w - border, outer.h - border);
-        CombineRgn(rgn, rgn, hole, RGN_DIFF);
-        DeleteObject(hole);
+        let mut rgn = null_mut();
+        if !shape.is_empty() {
+            rgn = region_of(&outline_rows(shape, region.w, region.h, border));
+        }
+        if rgn.is_null() {
+            rgn = CreateRectRgn(0, 0, outer.w, outer.h);
+            let hole = CreateRectRgn(border, border, outer.w - border, outer.h - border);
+            CombineRgn(rgn, rgn, hole, RGN_DIFF);
+            DeleteObject(hole);
+        }
         if SetWindowRgn(hwnd, rgn, 0) == 0 {
             DeleteObject(rgn);
         }
@@ -567,6 +720,31 @@ fn drag_region(start: Rect, grip: u8, dx: i32, dy: i32, bounds: Rect, min: i32) 
     Rect::new(l, t, r - l, b - t)
 }
 
+/// [`drag_region`] for a grip that resizes a region locked to `ratio`. The corner opposite to the
+/// grip stays put; when an edge is dragged, so does the top or left end of the opposite edge.
+fn drag_locked(start: Rect, grip: u8, dx: i32, dy: i32, ratio: Ratio, bounds: Rect, min: i32) -> Rect {
+    let k = ratio.0 as f64 / ratio.1 as f64;
+    let (left, top) = (grip & GRIP_LEFT != 0, grip & GRIP_TOP != 0);
+    let (sx, sy) = (if left { -1 } else { 1 }, if top { -1 } else { 1 });
+    let (x, y) = (if left { start.right() } else { start.x }, if top { start.bottom() } else { start.y });
+    // Width asked for by each side, and the most there is room for.
+    let by_w = (start.w + sx * dx) as f64;
+    let by_h = (start.h + sy * dy) as f64 * k;
+    let room_x = if left { x - bounds.x } else { bounds.right() - x };
+    let room_y = if top { y - bounds.y } else { bounds.bottom() - y };
+    let most = (room_x as f64).min(room_y as f64 * k);
+    let wanted = if grip & (GRIP_TOP | GRIP_BOTTOM) == 0 {
+        by_w
+    } else if grip & (GRIP_LEFT | GRIP_RIGHT) == 0 {
+        by_h
+    } else {
+        by_w.max(by_h)
+    };
+    let w = wanted.max(min as f64 * k.max(1.0)).min(most);
+    let (w, h) = (w.round() as i32, (w / k).round() as i32);
+    Rect::from_points(x, y, x + sx * w, y + sy * h)
+}
+
 fn grip_cursor(grip: u8) -> windows_sys::core::PCWSTR {
     let (h, v) = (grip & (GRIP_LEFT | GRIP_RIGHT), grip & (GRIP_TOP | GRIP_BOTTOM));
     if grip & GRIP_MOVE != 0 {
@@ -588,6 +766,9 @@ fn grip_cursor(grip: u8) -> windows_sys::core::PCWSTR {
 /// is almost transparent (alpha 1) so it still takes the mouse for moving.
 struct EditWin {
     region: Rect,
+    /// See [`Session::shape`].
+    shape: Vec<(f32, f32)>,
+    aspect: Aspect,
     pal: Palette,
     dpi: u32,
     buf: BackBuffer,
@@ -595,7 +776,7 @@ struct EditWin {
     drag: Option<(u8, POINT, Rect)>,
 }
 
-fn create_edit(region: Rect, pal: Palette, dpi: u32) -> HWND {
+fn create_edit(region: Rect, shape: Vec<(f32, f32)>, aspect: Aspect, pal: Palette, dpi: u32) -> HWND {
     let hwnd = create_window(
         &WindowSpec {
             class: "Kirie.RecordAdjust",
@@ -608,7 +789,7 @@ fn create_edit(region: Rect, pal: Palette, dpi: u32) -> HWND {
             icon: null_mut(),
             class_style: 0,
         },
-        EditWin { region, pal, dpi, buf: BackBuffer::new(), drag: None },
+        EditWin { region, shape, aspect, pal, dpi, buf: BackBuffer::new(), drag: None },
     );
     if hwnd.is_null() {
         return hwnd;
@@ -639,6 +820,23 @@ impl EditWin {
             c.set_rect(inner, 0x0100_0000);
             let b = frame_border(d);
             let ring = inner.inflate(b);
+            if !self.shape.is_empty() {
+                // What stays out of the video is darkened, and the outline drawn over its edge.
+                let pts = outline_points(&self.shape, inner);
+                let mask = polygon_mask(&pts, inner);
+                let px = c.pixels();
+                for (y, row) in (inner.y..).zip(mask.data.chunks_exact(inner.w as usize)) {
+                    let at = (y * w + inner.x) as usize;
+                    for (p, m) in px[at..].iter_mut().zip(row) {
+                        if *m == 0 {
+                            *p = 0x9000_0000;
+                        }
+                    }
+                }
+                let mut line = Mask::new(ring);
+                line.polyline(&pts, b as f32 / 2.0, true);
+                c.blend_mask(&line, accent);
+            }
             c.fill_rect(Rect::new(ring.x, ring.y, ring.w, b), accent);
             c.fill_rect(Rect::new(ring.x, inner.bottom(), ring.w, b), accent);
             c.fill_rect(Rect::new(ring.x, inner.y, b, inner.h), accent);
@@ -697,11 +895,17 @@ impl WindowProc for EditWin {
                     let mut p = POINT { x: 0, y: 0 };
                     unsafe { GetCursorPos(&mut p) };
                     let bounds = kirie_capture::virtual_screen();
-                    let r = drag_region(r0, grip, p.x - p0.x, p.y - p0.y, bounds, MIN_SIZE);
+                    let (dx, dy) = (p.x - p0.x, p.y - p0.y);
+                    let r = match self.aspect.ratio() {
+                        Some(ratio) if grip & GRIP_MOVE == 0 => {
+                            drag_locked(r0, grip, dx, dy, ratio, bounds, MIN_SIZE)
+                        }
+                        _ => drag_region(r0, grip, dx, dy, bounds, MIN_SIZE),
+                    };
                     if r != self.region {
                         self.region = r;
                         self.render(hwnd);
-                        defer(move || region_changed(r));
+                        defer(move || region_dragged(r));
                     }
                 }
                 Some(0)
@@ -717,7 +921,7 @@ impl WindowProc for EditWin {
                         self.region = r;
                         self.render(hwnd);
                     }
-                    defer(move || region_changed(r));
+                    defer(move || region_dragged(r));
                 }
                 Some(0)
             }
@@ -810,6 +1014,7 @@ struct BarWin {
     pal: Palette,
     dpi: u32,
     phase: Phase,
+    aspect: Aspect,
     shared: Arc<Shared>,
     buttons: Vec<(Btn, Rect)>,
     seps: Vec<i32>,
@@ -836,6 +1041,10 @@ fn layout_bar(text: &mut TextRenderer, dpi: u32) -> (i32, i32, Vec<(Btn, Rect)>,
     x += start_w;
     let mut seps = vec![x + sep / 2];
     x += sep;
+    buttons.push((Btn::Aspect, Rect::new(x, pad, btn, btn)));
+    x += btn;
+    seps.push(x + sep / 2);
+    x += sep;
     for b in [Btn::Pause, Btn::Stop, Btn::Discard] {
         buttons.push((b, Rect::new(x, pad, btn, btn)));
         x += btn;
@@ -847,7 +1056,7 @@ fn layout_bar(text: &mut TextRenderer, dpi: u32) -> (i32, i32, Vec<(Btn, Rect)>,
     (x, h, buttons, seps, timer)
 }
 
-fn create_bar(region: Rect, pal: Palette, dpi: u32) -> HWND {
+fn create_bar(region: Rect, aspect: Aspect, pal: Palette, dpi: u32) -> HWND {
     let mut text = TextRenderer::new();
     let (w, h, buttons, seps, timer_rect) = layout_bar(&mut text, dpi);
     let (x, y) = bar_position(region, w, h, dpi);
@@ -855,6 +1064,7 @@ fn create_bar(region: Rect, pal: Palette, dpi: u32) -> HWND {
         pal,
         dpi,
         phase: Phase::Ready,
+        aspect,
         shared: Arc::new(Shared::new()),
         buttons,
         seps,
@@ -916,7 +1126,7 @@ fn draw_stop(c: &mut Canvas, r: Rect, size: f32, color: Color) {
 
 fn enabled(phase: Phase, b: Btn) -> bool {
     match b {
-        Btn::Start => phase == Phase::Ready,
+        Btn::Start | Btn::Aspect => phase == Phase::Ready,
         Btn::Pause | Btn::Stop => matches!(phase, Phase::Recording | Phase::Paused),
         Btn::Discard => phase != Phase::Finishing,
     }
@@ -969,6 +1179,16 @@ impl BarWin {
                             c.fill_circle(dx, inner.y as f32 + inner.h as f32 / 2.0, dpf(5.0, d), dot);
                             let lr = Rect::new(inner.x + dp(28.0, d), inner.y, inner.w - dp(32.0, d), inner.h);
                             self.text.draw(&mut c, s().start, lr, dp(14.0, d), NORMAL, fg, Align::Left);
+                        }
+                        Btn::Aspect => {
+                            button_bg(&mut c, inner, &pal, hover, pressed, false, dpf(4.0, d));
+                            if self.aspect == Aspect::Free {
+                                icons::draw_centered(&mut c, Icon::Aspect, br, dpf(16.0, d), fg);
+                            } else {
+                                let col = if en { pal.accent } else { fg };
+                                let key = self.aspect.key();
+                                self.text.draw(&mut c, key, br, dp(12.0, d), SEMIBOLD, col, Align::Center);
+                            }
                         }
                         Btn::Pause => {
                             button_bg(&mut c, inner, &pal, hover, pressed, false, dpf(4.0, d));
@@ -1080,6 +1300,12 @@ impl WindowProc for BarWin {
                 }
                 Some(0)
             }
+            WM_HOTKEY => {
+                if wp as i32 == HOTKEY_ESC && matches!(self.phase, Phase::Ready | Phase::Countdown) {
+                    defer(|| click(Btn::Discard));
+                }
+                Some(0)
+            }
             WM_TIMER => {
                 if wp == TIMER_COUNT {
                     defer(countdown_tick);
@@ -1174,6 +1400,31 @@ mod tests {
         // And edges stop at the screen.
         assert_eq!(drag_region(r, GRIP_RIGHT, 5000, 0, b, 32), Rect::new(100, 100, 1820, 100));
         assert_eq!(drag_region(r, GRIP_LEFT, -5000, 0, b, 32), Rect::new(0, 100, 300, 100));
+    }
+
+    #[test]
+    fn locked_drags_keep_the_proportion() {
+        let b = Rect::new(0, 0, 1920, 1080);
+        let r = Rect::new(100, 100, 160, 90);
+        let drag = |grip, dx, dy| drag_locked(r, grip, dx, dy, (16, 9), b, 48);
+        assert_eq!(drag(GRIP_RIGHT, 160, 0), Rect::new(100, 100, 320, 180));
+        assert_eq!(drag(GRIP_BOTTOM, 0, 90), Rect::new(100, 100, 320, 180));
+        assert_eq!(drag(GRIP_LEFT | GRIP_TOP, -80, 0), Rect::new(20, 55, 240, 135));
+        // Stops at the screen, and at the smallest size on the short side.
+        assert_eq!(drag(GRIP_LEFT | GRIP_TOP, -500, -500), Rect::new(0, 44, 260, 146));
+        assert_eq!(drag(GRIP_RIGHT, -500, 0), Rect::new(100, 100, 85, 48));
+    }
+
+    #[test]
+    fn the_outline_goes_around_the_area() {
+        // A square over the whole area: the line is a frame 2 pixels thick around it.
+        let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let rows = outline_rows(&square, 10, 10, 2);
+        assert!(rows.iter().all(|r| r.h == 1 && r.intersect(&Rect::new(2, 2, 10, 10)).is_empty()));
+        for y in 2..12 {
+            let row: Vec<_> = rows.iter().filter(|r| r.y == y).map(|r| (r.x, r.w)).collect();
+            assert_eq!(row, [(0, 2), (12, 2)]);
+        }
     }
 
     #[test]

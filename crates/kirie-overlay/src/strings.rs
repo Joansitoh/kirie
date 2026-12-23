@@ -15,6 +15,8 @@ pub struct Strings {
     /// Snip / recording switch.
     pub photo: &'static str,
     pub video: &'static str,
+    /// Button that locks the proportion of the rectangle, with its key.
+    pub aspect: &'static str,
 }
 
 static ES: Strings = Strings {
@@ -24,6 +26,7 @@ static ES: Strings = Strings {
     color_copied: "{0} copiado",
     photo: "Recorte",
     video: "Grabación de pantalla",
+    aspect: "Proporción del rectángulo (R)",
 };
 
 static EN: Strings = Strings {
@@ -33,6 +36,7 @@ static EN: Strings = Strings {
     color_copied: "{0} copied",
     photo: "Snip",
     video: "Screen recording",
+    aspect: "Rectangle proportion (R)",
 };
 
 pub fn s() -> &'static Strings {
