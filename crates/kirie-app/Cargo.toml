@@ -20,6 +20,7 @@ kirie-overlay.workspace = true
 kirie-editor.workspace = true
 kirie-record.workspace = true
 windows-sys.workspace = true
+windows.workspace = true
 
 [build-dependencies]
 embed-resource.workspace = true

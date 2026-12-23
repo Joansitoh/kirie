@@ -25,7 +25,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
@@ -56,6 +56,9 @@ const TIMER_DELAY: usize = 10;
 const TIMER_THEME: usize = 11;
 const TIMER_UPDATE: usize = 12;
 const TIMER_WELCOME: usize = 13;
+const TIMER_TRAY: usize = 14;
+/// Time between attempts to add the tray icon while the taskbar is not ready (signing in).
+const TRAY_RETRY_MS: u32 = 2_000;
 /// The welcome card waits a moment after start-up, and again while something else is on screen.
 const WELCOME_DELAY_MS: u32 = 2_000;
 /// First update check after start-up, so it never competes with the launch.
@@ -200,7 +203,10 @@ fn tray(hwnd: HWND, icon: HICON, add: bool) {
             for (i, c) in "Kirie".encode_utf16().enumerate() {
                 nid.szTip[i] = c;
             }
-            Shell_NotifyIconW(NIM_ADD, &nid);
+            // A slow taskbar may take the icon and still report a failure, so look for it first.
+            if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 && Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
+                SetTimer(hwnd, TIMER_TRAY, TRAY_RETRY_MS, None);
+            }
         } else {
             Shell_NotifyIconW(NIM_DELETE, &nid);
         }
@@ -349,6 +355,8 @@ impl WindowProc for Host {
                     unsafe { SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None) };
                 } else if wp == TIMER_WELCOME {
                     offer_welcome(hwnd);
+                } else if wp == TIMER_TRAY {
+                    tray(hwnd, self.icon, true);
                 }
                 Some(0)
             }
@@ -514,10 +522,7 @@ pub fn run(cmd: Command) -> i32 {
     let s = settings::current();
     apply_hotkeys(&s);
     kirie_core::hotkey::set_capture_handler(capture_keys);
-    if s.start_with_windows {
-        // Keep the Run entry pointing at the current executable location.
-        autostart::set(true);
-    }
+    autostart::refresh(s.start_with_windows);
     settings::set_on_change(on_settings_changed);
     HOST_HWND.store(hwnd as isize, Ordering::Relaxed);
     update::set_hooks(update_changed, restart_for_update);

@@ -96,8 +96,9 @@ const SWATCH_GAP: f32 = 8.0;
 const SLIDER_W: f32 = 200.0;
 const SLIDER_H: f32 = 24.0;
 const SLIDER_LABEL_W: f32 = 48.0;
-const ABOUT_X: f32 = 32.0;
-const LINK_X: f32 = 44.0;
+/// Row of links joined under the "About" card.
+const ABOUT_ROW_H: f32 = 44.0;
+const LINK_GAP: f32 = 24.0;
 const BOTTOM_PAD: f32 = 32.0;
 const WHEEL_STEP: f32 = 48.0;
 
@@ -380,16 +381,17 @@ impl Link {
     }
 }
 
-/// What the update row of the About section says, and whether clicking it does something.
-fn update_label() -> (String, bool) {
+/// What the "About" card says about updates (empty before the first check) and the label of its
+/// button, when there is something to click.
+fn update_status() -> (String, Option<&'static str>) {
     let es = strings::s();
     match update::state() {
-        UpdateState::Idle => (es.upd_check.to_string(), true),
-        UpdateState::Checking => (es.upd_checking.to_string(), false),
-        UpdateState::UpToDate => (es.upd_uptodate.to_string(), true),
-        UpdateState::Downloading(v) => (es.upd_downloading.replace("{0}", &v), false),
-        UpdateState::Ready(v) => (es.upd_ready.replace("{0}", &v), true),
-        UpdateState::Failed => (es.upd_failed.to_string(), true),
+        UpdateState::Idle => (String::new(), Some(es.upd_check)),
+        UpdateState::Checking => (es.upd_checking.to_string(), None),
+        UpdateState::UpToDate => (es.upd_uptodate.to_string(), Some(es.upd_check)),
+        UpdateState::Downloading(v) => (es.upd_downloading.replace("{0}", &v), None),
+        UpdateState::Ready(v) => (es.upd_ready.replace("{0}", &v), Some(es.upd_restart)),
+        UpdateState::Failed => (es.upd_failed.to_string(), Some(es.upd_retry)),
     }
 }
 
@@ -440,11 +442,10 @@ enum Kind {
     Width,
     /// Expander child: theme or language choices.
     Radios(Exp),
-    AboutTitle,
-    Version,
-    Copyright,
-    /// The update row under the version.
-    Update,
+    /// Version, update status and update button.
+    About,
+    /// Background of the links under the "About" card, with the copyright at its right end.
+    AboutRow,
     Link(Link),
     /// Expander child: a list setting with a drop-down button.
     Choice(Choice),
@@ -985,34 +986,26 @@ impl SettingsPage {
         b.gap(CARD_GAP);
         b.gap(SECTION_GAP - CARD_GAP);
 
-        // "About" is plain text and links, without a card.
-        let ax = cx + d(ABOUT_X);
-        let aw = cw - d(ABOUT_X);
-        let line = d(20.0);
-        b.push(Rect::new(ax, b.y, aw, line), Kind::AboutTitle);
-        b.y += d(32.0);
-        b.push(Rect::new(ax, b.y, aw, line), Kind::Version);
-        b.y += d(32.0);
-        let (label, clickable) = update_label();
-        let lw = measure(&label, d(14.0), NORMAL);
-        let r = Rect::new(ax, b.y, lw + 1, line);
-        b.push(r, Kind::Update);
-        if clickable {
-            b.hits.push((r.inflate(d(2.0)), Hit::Update));
+        b.section(s.about_title);
+        let r = Rect::new(cx, b.y, cw, d(CARD_H));
+        b.push(r, Kind::About);
+        if let (_, Some(label)) = update_status() {
+            let (bw, bh) = (measure(label, d(14.0), NORMAL) + 2 * d(12.0), d(BUTTON_H));
+            let button = Rect::new(r.right() - d(TEXT_X) - bw, r.y + (r.h - bh) / 2, bw, bh);
+            b.hits.push((button, Hit::Update));
         }
-        b.y += d(32.0);
-        b.push(Rect::new(ax, b.y, aw, line), Kind::Copyright);
-        b.y += d(38.0);
-        for (i, link) in [Link::Repo, Link::License].into_iter().enumerate() {
-            if i > 0 {
-                b.y += d(44.0);
-            }
+        b.y += r.h;
+        let row = b.child(Kind::AboutRow, ABOUT_ROW_H);
+        let line = d(20.0);
+        let mut x = cx + d(TEXT_X);
+        for link in [Link::Repo, Link::License] {
             let lw = measure(link.label(), d(14.0), NORMAL);
-            let r = Rect::new(cx + d(LINK_X), b.y, lw + 1, line);
+            let r = Rect::new(x, row.y + (row.h - line) / 2, lw + 1, line);
             b.push(r, Kind::Link(link));
             b.hits.push((r.inflate(d(2.0)), Hit::Link(link)));
+            x = r.right() + d(LINK_GAP);
         }
-        b.y += line + d(BOTTOM_PAD);
+        b.gap(BOTTOM_PAD);
         self.content_h = b.y;
     }
 
@@ -1381,27 +1374,41 @@ impl SettingsPage {
                         text.draw(c, labels[j], lr, fs, NORMAL, pal.text, Align::Left);
                     }
                 }
-                Kind::AboutTitle => {
-                    text.draw(c, s.about_title, r, fs, SEMIBOLD, pal.text, Align::Left);
+                Kind::About => {
+                    draw_card(c, r, (true, false), card_fill(pal, false), border, dpi);
+                    let (status, action) = update_status();
+                    let tx = r.x + d(TEXT_X);
+                    let mut right = r.right() - d(TEXT_X);
+                    let button = self.hits.iter().find(|(_, h)| *h == Hit::Update).map(|(rr, _)| rr.offset(ox, oy));
+                    if let (Some(br), Some(label)) = (button, action) {
+                        standard_button(c, text, br, label, pal, self.hover == Some(Hit::Update), dpi);
+                        right = br.x - d(16.0);
+                    }
+                    let tw = (right - tx).max(0);
+                    if status.is_empty() {
+                        text.draw(c, &self.version, Rect::new(tx, r.y, tw, r.h), fs, NORMAL, pal.text, Align::Left);
+                    } else {
+                        let tr = Rect::new(tx, r.y + d(12.0), tw, d(20.0));
+                        text.draw(c, &self.version, tr, fs, NORMAL, pal.text, Align::Left);
+                        let dr = Rect::new(tx, r.y + d(32.0), tw, d(16.0));
+                        text.draw(c, &status, dr, d(12.0), NORMAL, pal.text_secondary, Align::Left);
+                    }
                 }
-                Kind::Version => {
-                    text.draw(c, &self.version, r, fs, NORMAL, pal.text, Align::Left);
-                }
-                Kind::Copyright => {
-                    text.draw(c, s.about_copyright, r, fs, NORMAL, pal.text, Align::Left);
+                Kind::AboutRow => {
+                    draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
+                    // The copyright gives way to the links in a narrow window.
+                    let links =
+                        [Link::Repo, Link::License].map(|l| text.measure(l.label(), fs, NORMAL).0 + d(LINK_GAP));
+                    let left = r.x + d(TEXT_X) + links.iter().sum::<i32>();
+                    let room = r.right() - d(TEXT_X) - left;
+                    if text.measure(s.about_copyright, d(12.0), NORMAL).0 <= room {
+                        let cr = Rect::new(left, r.y, room, r.h);
+                        text.draw(c, s.about_copyright, cr, d(12.0), NORMAL, pal.text_secondary, Align::Right);
+                    }
                 }
                 Kind::Link(l) => {
                     let hover = self.hover == Some(Hit::Link(l));
                     hyperlink(c, text, (r.x, r.y, r.h), l.label(), fs, pal, hover);
-                }
-                Kind::Update => {
-                    let (label, clickable) = update_label();
-                    if clickable {
-                        let hover = self.hover == Some(Hit::Update);
-                        hyperlink(c, text, (r.x, r.y, r.h), &label, fs, pal, hover);
-                    } else {
-                        text.draw(c, &label, r, fs, NORMAL, pal.text_secondary, Align::Left);
-                    }
                 }
             }
         }
@@ -1689,6 +1696,27 @@ mod tests {
         assert_eq!(s.name_pattern, NamePattern::WithApp);
         assert_eq!(s.shot_format, ShotFormat::Jpg);
         assert!(sample_name(NamePattern::Compact, ShotFormat::Jpg).ends_with(".jpg"));
+    }
+
+    #[test]
+    fn about_lines_up_with_the_cards() {
+        let mut p = page(open(&[]));
+        p.area.h = 4000;
+        let lang = card(&p, |k| matches!(k, Kind::Card { exp: Some(Exp::Lang), .. }));
+        let about = card(&p, |k| *k == Kind::About);
+        assert_eq!((about.x, about.w), (lang.x, lang.w));
+        // The button keeps the card's inner margin.
+        let (button, _) = *p.hits.iter().find(|(_, h)| *h == Hit::Update).expect("update button");
+        assert_eq!(about.right() - button.right(), dp(TEXT_X, 96));
+        assert_eq!(p.hit(button.x + 5, button.y + 31 + 5), Some(Hit::Update));
+        // The links share one row under the card.
+        let row = card(&p, |k| *k == Kind::AboutRow);
+        assert_eq!(row.y, about.bottom() + 1);
+        let repo = card(&p, |k| *k == Kind::Link(Link::Repo));
+        let license = card(&p, |k| *k == Kind::Link(Link::License));
+        assert_eq!((repo.x, repo.y), (about.x + dp(TEXT_X, 96), license.y));
+        assert!(license.x > repo.right() && license.right() < row.right());
+        assert_eq!(p.hit(license.x + 5, license.y + 31 + 5), Some(Hit::Link(Link::License)));
     }
 
     #[test]
