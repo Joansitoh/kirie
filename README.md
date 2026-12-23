@@ -9,6 +9,9 @@
 Kirie (切り絵, *kirie*: the Japanese art of paper cutting) brings the familiar Windows 11
 snipping workflow in a single, tiny executable that starts instantly and stays out of your way.
 
+<a href="https://github.com/Joansitoh/kirie/releases/latest"><img src="assets/button-download.svg" alt="Download for Windows" height="48"></a>&nbsp;&nbsp;
+<a href="https://buymeacoffee.com/joancabrera"><img src="assets/button-coffee.svg" alt="Buy me a coffee" height="48"></a>
+
 [![CI](https://github.com/Joansitoh/kirie/actions/workflows/ci.yml/badge.svg)](https://github.com/Joansitoh/kirie/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 ![Rust](https://img.shields.io/badge/rust-stable-orange)
