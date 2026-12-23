@@ -31,7 +31,7 @@ snipping workflow in a single, tiny executable that starts instantly and stays o
   with a Fluent look (Mica, rounded corners, light/dark themes).
 - **A bit more.** Your own global shortcuts, a shortcut that copies the text of an area,
   recordings copied as GIFs of any length or as a light MP4, and finer auto-save options.
-- **Private.** Everything happens locally. No telemetry, no network access.
+- **Private.** Everything happens locally. No telemetry; it only goes online to check for updates.
 
 ## Install
 
