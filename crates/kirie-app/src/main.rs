@@ -36,6 +36,9 @@ fn main() {
         }
         args.drain(..2);
     }
+    if !autostart::allowed(&args) {
+        return;
+    }
     let cmd = Command::parse(&args);
 
     let name = wide("Local\\Kirie.SingleInstance.v1");

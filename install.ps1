@@ -44,6 +44,8 @@ $VersionFile = Join-Path $InstallDir 'version.txt'
 $StartMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Kirie.lnk'
 $UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kirie'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# Created by Kirie itself while "Start with Windows" is on (crates/kirie-app/src/autostart.rs).
+$LogonTask = "Kirie ($env:USERNAME)"
 
 # --- Messages (Spanish when the UI language is Spanish, English otherwise) ------------------
 
@@ -167,6 +169,7 @@ $exe = Join-Path $dir 'kirie.exe'
 Get-Process -Name 'kirie' | Where-Object { $_.Path -ieq $exe } | Stop-Process -Force
 Start-Sleep -Milliseconds 400
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Kirie'
+Unregister-ScheduledTask -TaskPath '\' -TaskName "Kirie ($env:USERNAME)" -Confirm:$false
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kirie' -Recurse -Force
 Remove-Item -Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kirie.lnk') -Force
 if ($Purge) { Remove-Item -Path (Join-Path $env:APPDATA 'Kirie') -Recurse -Force }
@@ -204,6 +207,7 @@ function Uninstall-Kirie {
     Stop-Kirie
     Write-Step (T 'Eliminando archivos y accesos directos...' 'Removing files and shortcuts...')
     Remove-ItemProperty -Path $RunKey -Name 'Kirie' -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskPath '\' -TaskName $LogonTask -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item -Path $UninstallKey -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $StartMenuLink -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue

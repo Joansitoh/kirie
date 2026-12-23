@@ -176,6 +176,7 @@ dependencies = [
  "kirie-editor",
  "kirie-overlay",
  "kirie-record",
+ "windows",
  "windows-sys 0.59.0",
 ]
 
