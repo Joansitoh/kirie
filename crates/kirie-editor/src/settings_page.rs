@@ -1397,7 +1397,8 @@ impl SettingsPage {
                 Kind::AboutRow => {
                     draw_card(c, r, (false, true), card_fill(pal, false), border, dpi);
                     // The copyright gives way to the links in a narrow window.
-                    let links = [Link::Repo, Link::License].map(|l| text.measure(l.label(), fs, NORMAL).0 + d(LINK_GAP));
+                    let links =
+                        [Link::Repo, Link::License].map(|l| text.measure(l.label(), fs, NORMAL).0 + d(LINK_GAP));
                     let left = r.x + d(TEXT_X) + links.iter().sum::<i32>();
                     let room = r.right() - d(TEXT_X) - left;
                     if text.measure(s.about_copyright, d(12.0), NORMAL).0 <= room {
