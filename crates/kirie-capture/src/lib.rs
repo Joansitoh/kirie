@@ -5,6 +5,9 @@
 //! 4K monitors and needs no D3D device, swap chain or WinRT activation (which would add tens of
 //! milliseconds and megabytes of RAM to every snip).
 
+pub mod boxes;
+pub mod elements;
+
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -15,7 +18,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW,
-    GetObjectW, ReleaseDC, SelectObject, BITMAP, CAPTUREBLT, HDC, HMONITOR, MONITORINFO, SRCCOPY,
+    GetObjectW, GetWindowRgnBox, ReleaseDC, SelectObject, BITMAP, CAPTUREBLT, HDC, HMONITOR, MONITORINFO, RGN_ERROR,
+    SRCCOPY,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -240,7 +244,14 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: LPARAM) -> i32 {
     if hr < 0 {
         GetWindowRect(hwnd, &mut rc);
     }
-    let rect = rect_from_win(&rc);
+    let mut rect = rect_from_win(&rc);
+    // A window cut to a shape (docks and bars often cover the whole monitor) is only there where
+    // the shape is.
+    let mut shape: RECT = zeroed();
+    if GetWindowRgnBox(hwnd, &mut shape) != RGN_ERROR as _ {
+        GetWindowRect(hwnd, &mut rc);
+        rect = rect.intersect(&rect_from_win(&shape).offset(rc.left, rc.top));
+    }
     if rect.w > 1 && rect.h > 1 {
         out.push(WindowInfo { hwnd: hwnd as isize, rect });
     }

@@ -156,7 +156,7 @@ fn mono_advance(words: &[Word]) -> Option<f32> {
         .iter()
         .filter_map(|w| {
             let n = w.text.chars().count();
-            (n >= 4).then(|| w.rect.w / n as f32)
+            (n >= 4).then_some(w.rect.w / n as f32)
         })
         .collect();
     if adv.len() < 6 {

@@ -27,22 +27,40 @@ const MAX_NAME: usize = 40;
 /// window below them.
 pub fn foreground_app() -> Option<String> {
     unsafe {
-        let own = GetCurrentProcessId();
-        let mut h = GetForegroundWindow();
-        for _ in 0..64 {
-            if h.is_null() {
-                return None;
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(h, &mut pid);
-            if pid != 0 && pid != own && is_app_window(h) {
-                let exe = process_image(pid)?;
-                return app_label(&exe);
-            }
-            h = GetWindow(h, GW_HWNDNEXT);
-        }
-        None
+        let h = app_window_from(GetForegroundWindow(), GetCurrentProcessId())?;
+        app_label(&window_exe(h)?)
     }
+}
+
+/// The application window right behind `hwnd`, from another process.
+pub fn app_window_below(hwnd: HWND) -> Option<HWND> {
+    unsafe { app_window_from(hwnd, window_pid(hwnd)) }
+}
+
+/// Executable of the program a window belongs to.
+pub fn window_exe(hwnd: HWND) -> Option<std::path::PathBuf> {
+    unsafe { process_image(window_pid(hwnd)) }
+}
+
+unsafe fn window_pid(h: HWND) -> u32 {
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    pid
+}
+
+/// First application window from `h` down that is not of process `skip`.
+unsafe fn app_window_from(mut h: HWND, skip: u32) -> Option<HWND> {
+    for _ in 0..64 {
+        if h.is_null() {
+            return None;
+        }
+        let pid = window_pid(h);
+        if pid != 0 && pid != skip && is_app_window(h) {
+            return Some(h);
+        }
+        h = GetWindow(h, GW_HWNDNEXT);
+    }
+    None
 }
 
 unsafe fn is_app_window(h: HWND) -> bool {

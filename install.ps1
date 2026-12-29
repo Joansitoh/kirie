@@ -140,12 +140,20 @@ function Save-Asset($Asset, $Headers, [string]$Destination) {
     }
 }
 
-function Stop-Kirie {
+function Stop-Kirie([switch]$RemoveTask) {
+    # With "Run as administrator" on, Kirie hides its path from a normal console, which cannot
+    # close it or remove its task either: Windows asks for permission then.
     $running = Get-Process -Name 'kirie' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and ($_.Path -ieq $Exe) }
+        Where-Object { -not $_.Path -or ($_.Path -ieq $Exe) }
     if ($running) {
         Write-Step (T 'Cerrando Kirie...' 'Closing Kirie...')
-        $running | Stop-Process -Force
+        try {
+            $running | Stop-Process -Force
+        } catch {
+            $command = "Stop-Process -Id $(@($running.Id) -join ',') -Force"
+            if ($RemoveTask) { $command += "; Unregister-ScheduledTask -TaskPath '\' -TaskName '$LogonTask' -Confirm:`$false" }
+            Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -Command `"$command`""
+        }
         Start-Sleep -Milliseconds 400
     }
 }
@@ -166,10 +174,20 @@ param([switch]$Purge)
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $exe = Join-Path $dir 'kirie.exe'
-Get-Process -Name 'kirie' | Where-Object { $_.Path -ieq $exe } | Stop-Process -Force
+$task = "Kirie ($env:USERNAME)"
+$running = Get-Process -Name 'kirie' | Where-Object { -not $_.Path -or $_.Path -ieq $exe }
+if ($running) {
+    try {
+        $running | Stop-Process -Force -ErrorAction Stop
+    } catch {
+        # It runs as administrator: closing it and removing its task takes the same rights.
+        $command = "Stop-Process -Id $(@($running.Id) -join ',') -Force; Unregister-ScheduledTask -TaskPath '\' -TaskName '$task' -Confirm:`$false"
+        Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -Command `"$command`""
+    }
+}
 Start-Sleep -Milliseconds 400
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Kirie'
-Unregister-ScheduledTask -TaskPath '\' -TaskName "Kirie ($env:USERNAME)" -Confirm:$false
+Unregister-ScheduledTask -TaskPath '\' -TaskName $task -Confirm:$false
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kirie' -Recurse -Force
 Remove-Item -Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kirie.lnk') -Force
 if ($Purge) { Remove-Item -Path (Join-Path $env:APPDATA 'Kirie') -Recurse -Force }
@@ -204,7 +222,7 @@ function Uninstall-Kirie {
         return
     }
     if (-not (Confirm-Action (T 'Desinstalar Kirie?' 'Uninstall Kirie?'))) { return }
-    Stop-Kirie
+    Stop-Kirie -RemoveTask
     Write-Step (T 'Eliminando archivos y accesos directos...' 'Removing files and shortcuts...')
     Remove-ItemProperty -Path $RunKey -Name 'Kirie' -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskPath '\' -TaskName $LogonTask -Confirm:$false -ErrorAction SilentlyContinue

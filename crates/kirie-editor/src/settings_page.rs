@@ -18,7 +18,7 @@ use kirie_core::ui::{
     MenuItem,
 };
 use kirie_core::update::{self, State as UpdateState};
-use kirie_core::win::{defer, dp, dpf, wide};
+use kirie_core::win::{defer, dp, dpf, shell_default};
 use kirie_core::{paths, Canvas, Color, Rect, VERSION};
 
 use crate::video;
@@ -28,8 +28,7 @@ use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_UP,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
 
 const REPO_URL: &str = "https://github.com/Joansitoh/kirie";
 const LICENSE_URL: &str = "https://github.com/Joansitoh/kirie/blob/main/LICENSE";
@@ -128,6 +127,7 @@ enum Key {
     HkRepeat,
     Magnifier,
     Startup,
+    Admin,
     Monthly,
     SaveEdits,
     ShotPointer,
@@ -152,6 +152,7 @@ impl Key {
             Key::HkRepeat => &mut s.hotkey_repeat,
             Key::Magnifier => &mut s.magnifier,
             Key::Startup => &mut s.start_with_windows,
+            Key::Admin => &mut s.run_as_admin,
             Key::Monthly => &mut s.monthly_folders,
             Key::SaveEdits => &mut s.save_edits,
             Key::ShotPointer => &mut s.shot_pointer,
@@ -652,14 +653,6 @@ fn change_folder(owner: HWND, f: Folder) {
     repaint(owner);
 }
 
-fn shell_open(owner: HWND, target: &str) {
-    let op = wide("open");
-    let file = wide(target);
-    unsafe {
-        ShellExecuteW(owner, op.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL);
-    }
-}
-
 // --- Layout ----------------------------------------------------------------------------------
 
 struct Builder<'a> {
@@ -970,6 +963,7 @@ impl SettingsPage {
         b.keys_card(s.hk_repeat, s.hk_repeat_desc, Key::HkRepeat, Action::Repeat, keys_w[3]);
         b.toggle_card(s.hk_prt, s.hk_prt_desc, Key::HkPrt);
         b.toggle_card(s.startup, s.startup_desc, Key::Startup);
+        b.toggle_card(es.run_admin, es.run_admin_desc, Key::Admin);
         b.toggle_card(es.auto_update, es.auto_update_desc, Key::AutoUpdate);
         b.gap(SECTION_GAP - CARD_GAP);
 
@@ -1105,7 +1099,9 @@ impl SettingsPage {
             Hit::Lang(l) => settings::update(|s| s.language = l),
             Hit::VideoCopy(v) => settings::update(|s| s.video_copy = v),
             Hit::Gif(q) => settings::update(|s| s.gif_quality = q),
-            Hit::Link(l) => shell_open(owner, l.url()),
+            Hit::Link(l) => {
+                shell_default(owner, l.url());
+            }
             Hit::Update => update::activate(),
             Hit::ChangeFolder(f) => defer(move || change_folder(owner, f)),
             Hit::ResetFolder(f) => settings::update(|s| f.set(s, String::new())),

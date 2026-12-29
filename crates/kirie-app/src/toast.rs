@@ -1,7 +1,8 @@
 //! Kirie's own notification card (bottom-right corner) with a preview of the snip. Selecting it
 //! opens the editor, like the system toast of the Windows snipping experience. Text captures get
 //! the same card with the copied text. (Recordings open straight in the editor's player.) The
-//! first start also shows a welcome card that offers to make Kirie the snipping tool.
+//! first start also shows a welcome card that offers to make Kirie the snipping tool, and missing
+//! a snip over an administrator's window, one that offers to run as administrator.
 
 use std::cell::Cell;
 use std::mem::zeroed;
@@ -37,7 +38,7 @@ thread_local! {
 
 pub type OnOpen = fn(Image, Option<PathBuf>);
 pub type OnOpenText = fn(Image);
-/// The welcome card was answered: `true` to make Kirie the snipping tool.
+/// A question was answered; closing the card counts as no.
 pub type OnAnswer = fn(bool);
 
 enum Kind {
@@ -65,6 +66,10 @@ enum Kind {
     Welcome {
         on_answer: OnAnswer,
     },
+    /// Run as administrator? Two buttons as well, but it goes away on its own.
+    Admin {
+        on_answer: OnAnswer,
+    },
 }
 
 struct Toast {
@@ -87,7 +92,7 @@ enum Hit {
     More,
     Close,
     Action,
-    /// The welcome card's second button ("Not now").
+    /// The second button of a question ("Not now").
     Second,
     Body,
 }
@@ -161,6 +166,10 @@ fn texts(kind: &Kind) -> (&'static str, &'static str, &'static str) {
             let st = crate::strings::s();
             (st.welcome_title, st.welcome_body, st.welcome_yes)
         }
+        Kind::Admin { .. } => {
+            let st = crate::strings::s();
+            (st.admin_title, st.admin_body, st.admin_yes)
+        }
     }
 }
 
@@ -186,6 +195,11 @@ pub fn show_welcome(on_answer: OnAnswer) {
     open(Kind::Welcome { on_answer }, None);
 }
 
+/// Explains why Windows answered the shortcut and offers to run as administrator.
+pub fn show_admin(on_answer: OnAnswer) {
+    open(Kind::Admin { on_answer }, None);
+}
+
 /// Shows (or replaces) the notification for a snip.
 pub fn show(image: Image, path: Option<PathBuf>, copied: bool, on_open: OnOpen) {
     open(Kind::Snip { image: Some(image), path, copied, on_open }, None);
@@ -199,7 +213,7 @@ fn open(kind: Kind, frame: Option<Image>) {
     let mut text = TextRenderer::new();
     let preview_h = match &kind {
         Kind::Text { text: Some(_), .. } | Kind::Qr { .. } => TEXT_PREVIEW_H,
-        Kind::Welcome { .. } => 0.0,
+        Kind::Welcome { .. } | Kind::Admin { .. } => 0.0,
         _ => PREVIEW_H,
     };
     let l = layout(dpi, &mut text, texts(&kind).1, preview_h);
@@ -213,6 +227,8 @@ fn open(kind: Kind, frame: Option<Image>) {
     let rect = Rect::new(mon.work.right() - l.w - margin, mon.work.bottom() - l.h - margin, l.w, l.h);
     let pal = current_palette();
     let sticky = matches!(kind, Kind::Welcome { .. });
+    // More to read and to decide than on the other cards.
+    let show_ms = if matches!(kind, Kind::Admin { .. }) { 15_000 } else { 7_000 };
     let state = Toast {
         kind,
         thumb,
@@ -248,7 +264,7 @@ fn open(kind: Kind, frame: Option<Image>) {
     unsafe {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if !sticky {
-            SetTimer(hwnd, TIMER_HIDE, 7000, None);
+            SetTimer(hwnd, TIMER_HIDE, show_ms, None);
         }
     }
     TOAST.with(|t| t.set(hwnd));
@@ -271,7 +287,7 @@ pub fn hide() {
     }
 }
 
-/// Closes the welcome card and reports the answer outside the window procedure (it changes
+/// Closes a question and reports the answer outside the window procedure (it changes
 /// settings, which re-applies the shortcuts and the start-up entry).
 fn answer(on_answer: OnAnswer, yes: bool) {
     hide();
@@ -328,16 +344,21 @@ fn more_menu(hwnd: HWND, anchor: Rect, pal: Palette, dpi: u32) {
 }
 
 impl Toast {
-    /// The welcome card waits for an answer: no "..." menu and no hiding on its own.
+    /// The welcome card waits for an answer: no hiding on its own.
     fn is_welcome(&self) -> bool {
         matches!(self.kind, Kind::Welcome { .. })
+    }
+
+    /// Two buttons, no preview and no "..." menu.
+    fn is_question(&self) -> bool {
+        matches!(self.kind, Kind::Welcome { .. } | Kind::Admin { .. })
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
         let l = &self.l;
         if l.close.contains(x, y) {
             Hit::Close
-        } else if l.more.contains(x, y) && !self.is_welcome() {
+        } else if l.more.contains(x, y) && !self.is_question() {
             Hit::More
         } else if l.action.contains(x, y) {
             Hit::Action
@@ -365,7 +386,7 @@ impl Toast {
             let r = rect_from_win(&rc);
             self.buf.ensure(r.w, r.h);
             let (d, pal) = (self.dpi, self.pal);
-            let welcome = self.is_welcome();
+            let question = self.is_question();
             {
                 let mut c: Canvas = self.buf.canvas();
                 c.clear(pal.flyout);
@@ -376,7 +397,7 @@ impl Toast {
                 c.blit(&logo.pixels, logo.width as i32, logo.height as i32, dp(PAD, d), dp(14.0, d));
                 let hr = Rect::new(dp(PAD, d) + dp(28.0, d), dp(10.0, d), dp(200.0, d), dp(24.0, d));
                 self.text.draw(&mut c, "Kirie", hr, dp(12.0, d), NORMAL, pal.text, Align::Left);
-                if !welcome {
+                if !question {
                     button_bg(&mut c, l.more, &pal, self.hover == Hit::More, false, false, rad);
                     icons::draw_centered(&mut c, Icon::More, l.more, dpf(14.0, d), pal.text);
                 }
@@ -385,7 +406,7 @@ impl Toast {
                 let (title, body, action) = texts(&self.kind);
                 self.text.draw(&mut c, title, l.title, dp(14.0, d), SEMIBOLD, pal.text, Align::Left);
                 self.text.draw_wrapped(&mut c, body, l.body, dp(14.0, d), NORMAL, pal.text_secondary);
-                if welcome {
+                if question {
                     accent_button(&mut c, &mut self.text, l.action, action, &pal, self.hover == Hit::Action, d);
                     let no = crate::strings::s().welcome_no;
                     standard_button(&mut c, &mut self.text, l.second, no, &pal, self.hover == Hit::Second, d);
@@ -460,7 +481,7 @@ impl Toast {
                     return;
                 }
             }
-            Kind::Welcome { on_answer } => {
+            Kind::Welcome { on_answer } | Kind::Admin { on_answer } => {
                 let yes = self.l.action.contains(x, y);
                 if !yes && !self.l.second.contains(x, y) {
                     // A click on the text is not an answer.
@@ -519,7 +540,7 @@ impl WindowProc for Toast {
                 let (x, y) = (x_lparam(lp), y_lparam(lp));
                 match self.hit(x, y) {
                     Hit::Close => match self.kind {
-                        Kind::Welcome { on_answer } => answer(on_answer, false),
+                        Kind::Welcome { on_answer } | Kind::Admin { on_answer } => answer(on_answer, false),
                         _ => hide(),
                     },
                     Hit::More => {

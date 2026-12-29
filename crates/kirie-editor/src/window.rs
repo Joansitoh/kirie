@@ -15,8 +15,9 @@ use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::{current_palette, Palette};
 use kirie_core::ui::{button_bg, popup_recently_closed, run_popup, show_menu, show_menu_right, MenuItem};
 use kirie_core::win::{
-    create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point, rect_from_win,
-    set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec, WM_MOUSELEAVE,
+    accept_messages, create_window, defer, dp, dpf, dpi_of, dwm_set, force_foreground, handler, monitor_of_point,
+    rect_from_win, set_dark_mode, wheel_delta, wide, x_lparam, y_lparam, BackBuffer, WindowProc, WindowSpec,
+    WM_MOUSELEAVE,
 };
 use kirie_core::{clipboard, encode, paths, Image};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -36,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
     IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDNO, IDYES, MB_ICONWARNING, MB_YESNO,
     MB_YESNOCANCEL, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_COPYDATA, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
     WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WS_OVERLAPPEDWINDOW,
 };
@@ -60,6 +61,8 @@ pub const WM_APP_REFRESH: u32 = WM_APP + 21;
 pub const WM_APP_SETTINGS: u32 = WM_APP + 23;
 /// Turns text actions on (after the image queued with it has loaded).
 pub const WM_APP_TEXT_MODE: u32 = WM_APP + 24;
+/// Carries the names of dropped files; not in the bindings.
+const WM_COPYGLOBALDATA: u32 = 0x0049;
 const TIMER_TIP: usize = 1;
 const TIMER_FLASH: usize = 2;
 /// Automatic copy of the edited image, a moment after the last change.
@@ -519,6 +522,8 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
     }
     unsafe {
         DragAcceptFiles(hwnd, 1);
+        // Explorer has fewer rights than a Kirie that runs as administrator.
+        accept_messages(hwnd, &[WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA]);
         SetWindowPos(hwnd, null_mut(), x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
         ShowWindow(hwnd, SW_SHOW);
     }
@@ -529,6 +534,14 @@ pub fn create(image: Option<Image>, path: Option<PathBuf>) -> HWND {
 /// Shows a screen recording in an existing editor window.
 pub fn load_video(hwnd: HWND, path: PathBuf) {
     with_editor(hwnd, |e| e.load_video(hwnd, path));
+}
+
+/// The window's image or video has edits that are nowhere else. Automatic saves are written first.
+pub fn has_unsaved(hwnd: HWND) -> bool {
+    let lost = |e: &mut Editor| {
+        e.doc.as_ref().is_some_and(|d| d.dirty()) && !e.save_edits() || e.vid.as_ref().is_some_and(|v| v.dirty())
+    };
+    with_editor(hwnd, lost).unwrap_or(false)
 }
 
 fn with_editor<R>(hwnd: HWND, f: impl FnOnce(&mut Editor) -> R) -> Option<R> {
@@ -619,6 +632,7 @@ fn mode_icon(m: SnipMode) -> Icon {
     match m {
         SnipMode::Rect => Icon::SnipRect,
         SnipMode::Window => Icon::SnipWindow,
+        SnipMode::Element => Icon::SnipElement,
         SnipMode::Full => Icon::SnipFull,
         SnipMode::Freeform => Icon::SnipFreeform,
     }
@@ -629,6 +643,7 @@ fn mode_label(m: SnipMode) -> &'static str {
     match m {
         SnipMode::Rect => s.mode_rect,
         SnipMode::Window => s.mode_window,
+        SnipMode::Element => s.mode_element,
         SnipMode::Full => s.mode_full,
         SnipMode::Freeform => s.mode_free,
     }

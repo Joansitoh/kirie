@@ -21,6 +21,11 @@ pub struct AppStrings {
     pub welcome_body: &'static str,
     pub welcome_yes: &'static str,
     pub welcome_no: &'static str,
+    pub admin_title: &'static str,
+    pub admin_body: &'static str,
+    pub admin_yes: &'static str,
+    /// Asked before a restart that would lose edits.
+    pub restart_unsaved: &'static str,
 }
 
 static ES: AppStrings = AppStrings {
@@ -41,6 +46,10 @@ static ES: AppStrings = AppStrings {
     welcome_body: "Kirie se iniciará con Windows y responderá a Win + Mayús + S y a la tecla Impr Pant en lugar de la herramienta de Windows. Puede cambiarlo en Configuración.",
     welcome_yes: "Usar Kirie",
     welcome_no: "Ahora no",
+    admin_title: "Esa ventana es de administrador",
+    admin_body: "Para sacar capturas en ventanas de administrador, Kirie debe elevar sus permisos. Se reiniciará y Windows le pedirá confirmación.",
+    admin_yes: "Elevar permisos",
+    restart_unsaved: "Kirie tiene que reiniciarse y hay cambios sin guardar en el editor, que se perderán. ¿Continuar?",
 };
 
 static EN: AppStrings = AppStrings {
@@ -62,6 +71,10 @@ static EN: AppStrings = AppStrings {
     welcome_body: "Kirie will start with Windows and answer Win + Shift + S and the Print Screen key instead of the built-in tool. You can change this in Settings.",
     welcome_yes: "Use Kirie",
     welcome_no: "Not now",
+    admin_title: "That window runs as administrator",
+    admin_body: "To take snips in administrator windows, Kirie needs administrator permissions. It will restart and Windows will ask you to confirm.",
+    admin_yes: "Allow",
+    restart_unsaved: "Kirie has to restart, and the editor has unsaved changes that will be lost. Continue?",
 };
 
 pub fn s() -> &'static AppStrings {

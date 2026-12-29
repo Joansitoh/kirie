@@ -74,7 +74,7 @@ Prefer a manual install? Grab `kirie.exe` from the
 
 | | |
 |---|---|
-| **Snipping modes** | Rectangle, window, full screen (all monitors) and freeform. The rectangle can be locked to a proportion: 1:1, 4:3, 16:9, 4:5 or 9:16 |
+| **Snipping modes** | Rectangle, window, element, full screen (all monitors) and freeform. *Element*, the one Kirie starts with, highlights the box under the pointer (a text field, a panel, a side bar…), or hold <kbd>Ctrl</kbd> for the small ones too (text, buttons, list rows): click to take it, turn the wheel (or press <kbd>↑</kbd> / <kbd>↓</kbd>) for the box around it or a smaller one, or drag to draw a rectangle. The rectangle can be locked to a proportion: 1:1, 4:3, 16:9, 4:5 or 9:16 |
 | **Overlay** | Frozen, dimmed copy of every monitor; per-monitor DPI aware; floating toolbar with modes, delay (none / 3 / 5 / 10 s) and close; <kbd>Esc</kbd> cancels. Hold <kbd>Ctrl</kbd> for a magnifier (or keep it always on in Settings), <kbd>C</kbd> copies the colour under the pointer, <kbd>Shift</kbd> makes a square, <kbd>Space</kbd> moves the selection |
 | **Repeat last area** | Captures the same rectangle again without selecting it: from the tray, with `--snip=last`, or with <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> once turned on in Settings |
 | **Shortcuts** | Global <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> (intercepted when Windows owns it) and optional <kbd>Print Screen</kbd>; snip, record and text-capture shortcuts can be re-recorded in settings |
@@ -83,12 +83,13 @@ Prefer a manual install? Grab `kirie.exe` from the
 | **Editor** | Ballpoint pen, highlighter, shapes (line, arrow, rectangle, ellipse), text, numbered steps, pixelate, eyedropper, stroke eraser, ruler and protractor, image crop, zoom, undo/redo, save as PNG / JPEG / GIF, copy, share, open with, print, drag & drop |
 | **Text actions** | OCR of the snip with selectable text, copy all (code keeps its indentation), copy as a table for spreadsheets, and *quick redact* of e-mail addresses and phone numbers |
 | **Pin to screen** | <kbd>Ctrl</kbd>+<kbd>T</kbd> floats the snip above every window; drag to move, wheel to zoom, <kbd>Ctrl</kbd>+wheel for opacity, right-click to copy, save or reopen it |
-| **Screen recording** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>: pick a rectangle (free or locked to a proportion), a window, a monitor or a freeform area (black around it); move, resize or change its proportion until you press *Start*, or <kbd>Esc</kbd> to close; 3-2-1 countdown, pause / resume, H.264 MP4 (no audio yet); opens in the built-in player when done |
+| **Screen recording** | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>: pick a rectangle (free or locked to a proportion), a window, a part of one, a monitor or a freeform area (black around it); move, resize or change its proportion until you press *Start*, or <kbd>Esc</kbd> to close; 3-2-1 countdown, pause / resume, H.264 MP4 (no audio yet); opens in the built-in player when done |
 | **Video and GIF editor** | Under the player: trim, split, delete parts, crop, hide areas under a mosaic, change the speed (0.25× to 4×), with undo. Works on recordings, other MP4 files and animated GIFs, and never touches the original: edits are applied when copying, saving or sharing |
 | **Video formats** | **Copy** puts an animated GIF on the clipboard (pastes as a file in chats and browsers); the arrow next to it offers GIF, the original MP4, a light 720p MP4 or the current frame, and *Save as* GIF / light MP4. GIF quality: small (10 fps, 480 px), balanced (15 fps, 800 px) or high (24 fps, 1280 px) |
 | **Auto-save** | Separate folders for snips and recordings (change, reset, open), file-name patterns (prefix + date, compact, with the app name), PNG or JPEG, monthly sub-folders, and saving later edits back into the auto-saved file |
 | **Updates** | Kirie looks for a new release on GitHub a few seconds after it starts and every six hours, downloads `kirie.exe`, checks it against the release's `SHA256SUMS.txt` and installs it the next time it starts (or from *Restart to update* in the tray menu and in Settings). Can be turned off in Settings; *Check for updates* in the About section checks on demand. Needs the `curl.exe` that comes with Windows 10 1803 and later |
-| **Settings** | Auto copy, ask to save, multiple windows, snip outline (color & thickness), mouse pointer in snips and in recordings (each on or off), notification, light / dark / system theme, Spanish / English, start with Windows |
+| **Settings** | Auto copy, ask to save, multiple windows, snip outline (color & thickness), mouse pointer in snips and in recordings (each on or off), notification, light / dark / system theme, Spanish / English, start with Windows, run as administrator |
+| **Administrator windows** | Windows does not pass shortcuts to normal programs while an administrator's window is in front, and opens its own snipping tool instead. *Run as administrator* in Settings solves it; Kirie offers to turn it on when it happens |
 | **Look** | Fluent design: Mica title bar, rounded corners, accent color, original icon set drawn in code |
 
 ### Keyboard shortcuts
@@ -124,7 +125,7 @@ The global shortcuts can be changed (or turned off) in *Settings › Shortcuts*.
 
 ```text
 kirie.exe                 open the editor (and keep Kirie in the tray)
-kirie.exe --snip[=mode]   start a snip: rect | window | full | freeform | last (same area again)
+kirie.exe --snip[=mode]   start a snip: rect | window | element | full | freeform | last (same area again)
 kirie.exe --background    start in the tray only (used by "Start with Windows")
 kirie.exe --record        start a screen recording
 kirie.exe --text          capture text from an area to the clipboard

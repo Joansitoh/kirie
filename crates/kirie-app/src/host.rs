@@ -16,8 +16,8 @@ use kirie_core::settings::{self, NamePattern, Settings};
 use kirie_core::theme::current_palette;
 use kirie_core::ui::{hicon_from_image, show_menu, MenuItem};
 use kirie_core::win::{
-    class_name, create_window, defer, dpi_of, dwm_set, run_message_loop, wide, WindowProc, WindowSpec,
-    DWMWA_TRANSITIONS_FORCEDISABLED,
+    accept_messages, class_name, create_window, defer, dpi_of, dwm_set, is_elevated, run_message_loop, wide,
+    WindowProc, WindowSpec, DWMWA_TRANSITIONS_FORCEDISABLED,
 };
 use kirie_core::{appname, encode, output, paths, update, Aspect, Color, Image, Rect, SnipMode};
 use kirie_overlay::{Choices, Options, Outcome};
@@ -28,14 +28,15 @@ use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SendMessageW, SetTimer,
-    ShowWindow, HICON, IDC_ARROW, SM_CXSMICON, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterWindowMessageW, SendMessageW, SetTimer, ShowWindow, HICON, IDC_ARROW, IDOK, MB_ICONWARNING, MB_OKCANCEL,
+    SM_CXSMICON, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 use crate::hotkey::Binding;
-use crate::{autostart, hotkey, strings, toast};
+use crate::{autostart, elevate, hotkey, strings, toast};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const WM_HOOK_SNIP: u32 = WM_APP + 2;
@@ -57,10 +58,13 @@ const TIMER_THEME: usize = 11;
 const TIMER_UPDATE: usize = 12;
 const TIMER_WELCOME: usize = 13;
 const TIMER_TRAY: usize = 14;
+const TIMER_ADMIN: usize = 15;
 /// Time between attempts to add the tray icon while the taskbar is not ready (signing in).
 const TRAY_RETRY_MS: u32 = 2_000;
 /// The welcome card waits a moment after start-up, and again while something else is on screen.
 const WELCOME_DELAY_MS: u32 = 2_000;
+/// The card about administrator windows waits like that too, for the snip or its card to go.
+const ADMIN_DELAY_MS: u32 = 1_000;
 /// First update check after start-up, so it never competes with the launch.
 const UPDATE_FIRST_MS: u32 = 30_000;
 /// Time between checks while Kirie keeps running.
@@ -100,6 +104,7 @@ impl Command {
             "text" => Command::Text,
             "snip=rect" => Command::Snip(Some(SnipMode::Rect)),
             "snip=window" => Command::Snip(Some(SnipMode::Window)),
+            "snip=element" => Command::Snip(Some(SnipMode::Element)),
             "snip=full" => Command::Snip(Some(SnipMode::Full)),
             "snip=freeform" => Command::Snip(Some(SnipMode::Freeform)),
             _ => Command::File(PathBuf::from(a)),
@@ -120,6 +125,7 @@ impl Command {
                 match m {
                     SnipMode::Rect => "rect",
                     SnipMode::Window => "window",
+                    SnipMode::Element => "element",
                     SnipMode::Full => "full",
                     SnipMode::Freeform => "freeform",
                 }
@@ -146,6 +152,8 @@ thread_local! {
     static TEXT_IMAGE: std::cell::RefCell<Option<Image>> = const { std::cell::RefCell::new(None) };
     /// Screen rectangle of the last snip, so pinning it from the toast puts it back in place.
     static LAST_SNIP_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
+    /// "Not now" to running as administrator: not offered again until Kirie restarts.
+    static ADMIN_DECLINED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn host() -> HWND {
@@ -355,6 +363,8 @@ impl WindowProc for Host {
                     unsafe { SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None) };
                 } else if wp == TIMER_WELCOME {
                     offer_welcome(hwnd);
+                } else if wp == TIMER_ADMIN {
+                    offer_admin();
                 } else if wp == TIMER_TRAY {
                     tray(hwnd, self.icon, true);
                 }
@@ -450,7 +460,10 @@ fn on_settings_changed(old: &Settings, new: &Settings) {
         apply_hotkeys(new);
     }
     if old.start_with_windows != new.start_with_windows {
-        autostart::set(new.start_with_windows);
+        autostart::set(new.start_with_windows, new.run_as_admin);
+    }
+    if old.run_as_admin != new.run_as_admin {
+        defer(apply_admin);
     }
     if old.auto_update != new.auto_update {
         let h = host();
@@ -495,6 +508,69 @@ fn welcome_answered(yes: bool) {
     });
 }
 
+/// Restarts Kirie with the permissions the setting asks for, unless it has them.
+fn apply_admin() {
+    let want = settings::current().run_as_admin;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let args = ["--background".to_string()];
+    if want == is_elevated() {
+        autostart::set_admin(want);
+        return;
+    }
+    let agreed = !kirie_editor::has_unsaved() || confirm(strings::s().restart_unsaved);
+    let done = agreed
+        && if want {
+            elevate::restart_as_admin(&exe, &args)
+        } else {
+            // First the task, which only an elevated process can change.
+            autostart::set_admin(false);
+            elevate::restart_as_user(&exe, &args)
+        };
+    if done {
+        quit();
+    } else {
+        settings::update(|s| s.run_as_admin = !want);
+        kirie_editor::refresh_all();
+    }
+}
+
+fn confirm(text: &str) -> bool {
+    let (text, title) = (wide(text), wide("Kirie"));
+    let owner = kirie_editor::last_window().unwrap_or(null_mut());
+    unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_OKCANCEL | MB_ICONWARNING) == IDOK }
+}
+
+/// A snip was asked for over an administrator's window and Kirie is not elevated.
+fn admin_missed() {
+    let s = settings::current();
+    if s.show_toast && !s.run_as_admin && !ADMIN_DECLINED.with(|d| d.get()) {
+        unsafe { SetTimer(host(), TIMER_ADMIN, ADMIN_DELAY_MS, None) };
+    }
+}
+
+/// Windows answered the shortcut. That is only a miss if Kirie was meant to.
+fn system_snipped() {
+    let s = settings::current();
+    if s.hotkey_win_shift_s || s.hotkey_print_screen {
+        admin_missed();
+    }
+}
+
+fn offer_admin() {
+    if SNIPPING.with(|s| s.get()) || kirie_record::is_active() || toast::is_showing() {
+        unsafe { SetTimer(host(), TIMER_ADMIN, ADMIN_DELAY_MS, None) };
+        return;
+    }
+    toast::show_admin(|yes| {
+        if yes {
+            settings::update(|s| s.run_as_admin = true);
+            kirie_editor::refresh_all();
+        } else {
+            ADMIN_DECLINED.with(|d| d.set(true));
+        }
+    });
+}
+
 /// Creates the host window and runs the application until it quits.
 pub fn run(cmd: Command) -> i32 {
     let small = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
@@ -522,7 +598,13 @@ pub fn run(cmd: Command) -> i32 {
     let s = settings::current();
     apply_hotkeys(&s);
     kirie_core::hotkey::set_capture_handler(capture_keys);
-    autostart::refresh(s.start_with_windows);
+    autostart::refresh(s.start_with_windows, s.run_as_admin);
+    if is_elevated() {
+        // Second launches, and the taskbar, run without administrator rights.
+        accept_messages(hwnd, &[WM_COPYDATA, WM_TRAY, taskbar_created]);
+    } else {
+        elevate::watch(system_snipped);
+    }
     settings::set_on_change(on_settings_changed);
     HOST_HWND.store(hwnd as isize, Ordering::Relaxed);
     update::set_hooks(update_changed, restart_for_update);
@@ -731,6 +813,10 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
     let record = kind == Kind::Record;
     let text = kind == Kind::Text;
     SNIPPING.with(|s| s.set(true));
+    // Shortcuts registered with Windows do get here from an administrator's window.
+    if !is_elevated() && elevate::is_admin_window(unsafe { GetForegroundWindow() }) {
+        admin_missed();
+    }
     let card = toast::is_showing();
     toast::hide();
     if card {
@@ -797,7 +883,7 @@ fn run_snip(source: Source, mode: Option<SnipMode>, kind: Kind) {
             kirie_editor::extract_text(host(), WM_TEXT_DONE, image);
         }
         Outcome::Captured { image, mode, rect } => {
-            if matches!(mode, SnipMode::Rect | SnipMode::Window) {
+            if matches!(mode, SnipMode::Rect | SnipMode::Window | SnipMode::Element) {
                 settings::update(|s| s.last_area = Some(rect));
             }
             LAST_SNIP_RECT.with(|r| r.set(Some(rect)));
@@ -919,6 +1005,7 @@ mod tests {
             Command::Repeat,
             Command::Snip(None),
             Command::Snip(Some(SnipMode::Freeform)),
+            Command::Snip(Some(SnipMode::Element)),
             Command::File(PathBuf::from(r"C:\shots\one.png")),
         ] {
             assert_eq!(Command::parse(&[cmd.encode()]), cmd);
