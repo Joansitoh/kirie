@@ -4,23 +4,26 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
     MonitorFromWindow, SelectObject, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
+use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcessToken,
+};
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW, MessageBoxW, RegisterClassExW, SetForegroundWindow,
-    SetWindowLongPtrW, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, MB_ICONERROR,
-    MB_OK, MSG, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+    BringWindowToTop, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW, MessageBoxW,
+    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, HICON, MB_ICONERROR, MB_OK, MSG, MSGFLT_ALLOW, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
 };
 
 use crate::raster::{Canvas, Rect};
@@ -34,11 +37,20 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 /// Runs the default action of a file, folder or URL, like a double-click in Explorer. Returns
 /// `false` when Windows could not.
+///
+/// When Kirie runs as administrator Explorer opens it instead, so that the browser or the player
+/// does not start with those rights.
 pub fn shell_default(owner: HWND, target: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let file = wide(target);
-    let r = unsafe { ShellExecuteW(owner, null(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    let (file, quoted) = (wide(target), wide(&format!("\"{target}\"")));
+    let explorer = wide("explorer.exe");
+    let (file, args) = if is_elevated() && !target.contains('"') {
+        (explorer.as_ptr(), quoted.as_ptr())
+    } else {
+        (file.as_ptr(), null())
+    };
+    let r = unsafe { ShellExecuteW(owner, null(), file, args, null(), SW_SHOWNORMAL) };
     r as isize > 32
 }
 
@@ -326,6 +338,38 @@ unsafe fn monitor_rects(m: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> (Rect
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(m, &mut mi);
     (rect_from_win(&mi.rcWork), rect_from_win(&mi.rcMonitor))
+}
+
+// --- Administrator rights --------------------------------------------------------------------
+
+/// The process a token belongs to runs as administrator.
+pub unsafe fn token_elevated(token: HANDLE) -> bool {
+    let mut e: TOKEN_ELEVATION = zeroed();
+    let mut len = 0;
+    let size = size_of::<TOKEN_ELEVATION>() as u32;
+    GetTokenInformation(token, TokenElevation, &mut e as *mut _ as *mut c_void, size, &mut len) != 0
+        && e.TokenIsElevated != 0
+}
+
+/// This process runs as administrator.
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let yes = token_elevated(token);
+        CloseHandle(token);
+        yes
+    }
+}
+
+/// Lets `messages` from normal programs through to a window of an elevated Kirie, which Windows
+/// otherwise blocks.
+pub fn accept_messages(hwnd: HWND, messages: &[u32]) {
+    for m in messages {
+        unsafe { ChangeWindowMessageFilterEx(hwnd, *m, MSGFLT_ALLOW, null_mut()) };
+    }
 }
 
 // --- Messages missing from (or scattered across) the bindings ------------------------------

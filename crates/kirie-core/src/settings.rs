@@ -13,17 +13,21 @@ use crate::theme::ThemeMode;
 pub enum SnipMode {
     Rect,
     Window,
+    /// A part of a window: a panel, a field, a button…
+    Element,
     Full,
     Freeform,
 }
 
 impl SnipMode {
-    pub const ALL: [SnipMode; 4] = [SnipMode::Rect, SnipMode::Window, SnipMode::Full, SnipMode::Freeform];
+    pub const ALL: [SnipMode; 5] =
+        [SnipMode::Rect, SnipMode::Window, SnipMode::Element, SnipMode::Full, SnipMode::Freeform];
 
     fn key(self) -> &'static str {
         match self {
             SnipMode::Rect => "rect",
             SnipMode::Window => "window",
+            SnipMode::Element => "element",
             SnipMode::Full => "full",
             SnipMode::Freeform => "freeform",
         }
@@ -196,6 +200,8 @@ pub struct Settings {
     pub theme: ThemeMode,
     pub language: LangSetting,
     pub start_with_windows: bool,
+    /// Kirie runs as administrator, so its shortcuts also work over windows that do.
+    pub run_as_admin: bool,
     pub mode: SnipMode,
     /// Proportion the selection rectangle of a snip is locked to.
     pub aspect: Aspect,
@@ -257,7 +263,8 @@ impl Default for Settings {
             theme: ThemeMode::System,
             language: LangSetting::System,
             start_with_windows: false,
-            mode: SnipMode::Rect,
+            run_as_admin: false,
+            mode: SnipMode::Element,
             aspect: Aspect::Free,
             record_mode: SnipMode::Rect,
             record_aspect: Aspect::Free,
@@ -377,6 +384,7 @@ impl Settings {
                     }
                 }
                 "start_with_windows" => s.start_with_windows = parse_bool(v).unwrap_or(s.start_with_windows),
+                "run_as_admin" => s.run_as_admin = parse_bool(v).unwrap_or(s.run_as_admin),
                 "mode" => s.mode = SnipMode::parse(v).unwrap_or(s.mode),
                 "aspect" => s.aspect = Aspect::parse(v).unwrap_or(s.aspect),
                 "record_mode" => s.record_mode = SnipMode::parse(v).unwrap_or(s.record_mode),
@@ -447,6 +455,7 @@ impl Settings {
         kv("theme", theme);
         kv("language", lang);
         kv("start_with_windows", b(self.start_with_windows));
+        kv("run_as_admin", b(self.run_as_admin));
         kv("mode", self.mode.key());
         kv("aspect", self.aspect.key());
         kv("record_mode", self.record_mode.key());
@@ -523,7 +532,8 @@ mod tests {
         s.auto_save = false;
         s.mode = SnipMode::Freeform;
         s.aspect = Aspect::Square;
-        s.record_mode = SnipMode::Window;
+        s.record_mode = SnipMode::Element;
+        s.run_as_admin = true;
         s.record_aspect = Aspect::Vertical;
         s.delay = 5;
         s.theme = ThemeMode::Dark;
@@ -617,7 +627,7 @@ mod tests {
     fn garbage_is_ignored() {
         let s = Settings::parse("delay=7\nmode=banana\nnonsense\npen_size=999\nrecord_aspect=0:0");
         assert_eq!(s.delay, 0);
-        assert_eq!(s.mode, SnipMode::Rect);
+        assert_eq!(s.mode, SnipMode::Element);
         assert_eq!(s.pen_size, 48);
         assert_eq!(s.record_aspect, Aspect::Free);
     }

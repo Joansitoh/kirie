@@ -8,6 +8,9 @@
 //!   start finds Kirie running and exits.
 //!
 //! The task follows the switch: started with the value gone or turned off, it removes itself.
+//!
+//! With "Run as administrator" the task starts Kirie elevated, without Windows asking at every
+//! log-on. Only an elevated Kirie can register it that way, or change it back.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -34,9 +37,11 @@ const VALUE: &str = "Kirie";
 /// Tells a start by the task from the others.
 const LOGON_FLAG: &str = "--logon";
 const TASK_ARGS: &str = "--background --logon";
+/// Run level of the task that starts Kirie as administrator.
+const HIGHEST: &str = "HighestAvailable";
 
 /// The user turned "Start with Windows" on or off in Kirie.
-pub fn set(enabled: bool) {
+pub fn set(enabled: bool, admin: bool) {
     if enabled {
         write_run_value();
         // Turned off in Task Manager earlier: this turns it on again.
@@ -44,24 +49,50 @@ pub fn set(enabled: bool) {
     } else {
         delete_value(RUN_KEY);
     }
-    sync_task();
+    sync_task(admin);
 }
 
 /// At start-up: keeps the `Run` value (when the setting is on) and the task pointing at the
 /// current executable, without overriding what was turned off in Task Manager.
-pub fn refresh(setting: bool) {
+pub fn refresh(setting: bool, admin: bool) {
     if setting {
         write_run_value();
     }
     if switched_on() {
-        sync_task();
+        sync_task(admin);
     }
+}
+
+/// Makes the task start Kirie as administrator, or no longer, before returning.
+pub fn set_admin(admin: bool) {
+    if let Some(done) = sync_task(admin) {
+        let _ = done.join();
+    }
+}
+
+/// Starts Kirie as administrator through the task, which needs no confirmation. `false` when
+/// there is no such task.
+pub fn run_elevated_task() -> bool {
+    let run = || unsafe {
+        let task = task_folder()?.GetTask(&task_name())?;
+        let exe = std::env::current_exe().unwrap_or_default();
+        if !is_current(&task.Xml()?.to_string(), &exe, true) {
+            return Err(windows::core::Error::empty());
+        }
+        task.Run(&VARIANT::default()).map(|_| ())
+    };
+    with_com(run).is_ok()
+}
+
+/// Started by the log-on task.
+pub fn from_task(args: &[String]) -> bool {
+    args.iter().any(|a| a == LOGON_FLAG)
 }
 
 /// `false` for a start by the task after the switch went off; the task is then removed and this
 /// process should exit.
 pub fn allowed(args: &[String]) -> bool {
-    if !args.iter().any(|a| a == LOGON_FLAG) || switched_on() {
+    if !from_task(args) || switched_on() {
         return true;
     }
     let _ = with_com(delete_task);
@@ -128,13 +159,14 @@ fn switched_on() -> bool {
 
 /// Creates or removes the task to match the switch, on its own thread: the Task Scheduler can
 /// take a while to answer. Each run reads the switch itself, so the last change always wins.
-fn sync_task() {
+fn sync_task(admin: bool) -> Option<std::thread::JoinHandle<()>> {
     static LOCK: Mutex<()> = Mutex::new(());
-    let _ = std::thread::Builder::new().name("kirie-autostart".into()).spawn(|| {
+    let run = move || {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Without the task the `Run` value still starts Kirie, only later.
-        let _ = with_com(|| if switched_on() { ensure_task() } else { delete_task() });
-    });
+        let _ = with_com(|| if switched_on() { ensure_task(admin) } else { delete_task() });
+    };
+    std::thread::Builder::new().name("kirie-autostart".into()).spawn(run).ok()
 }
 
 fn with_com(f: impl FnOnce() -> Result<()>) -> Result<()> {
@@ -167,14 +199,14 @@ fn task_folder() -> Result<ITaskFolder> {
     }
 }
 
-/// Registers the task unless it already starts this executable.
-fn ensure_task() -> Result<()> {
+/// Registers the task unless it already starts this executable, with the right permissions.
+fn ensure_task(admin: bool) -> Result<()> {
     let Ok(exe) = std::env::current_exe() else { return Ok(()) };
     let action = task_action(&exe);
     let folder = task_folder()?;
     unsafe {
         if let Ok(xml) = folder.GetTask(&task_name()).and_then(|t| t.Xml()) {
-            if is_current(&xml.to_string(), &exe) {
+            if is_current(&xml.to_string(), &exe, admin) {
                 return Ok(());
             }
         }
@@ -182,7 +214,7 @@ fn ensure_task() -> Result<()> {
         let none = VARIANT::default();
         folder.RegisterTask(
             &task_name(),
-            &BSTR::from(task_xml(&action, &user).as_str()),
+            &BSTR::from(task_xml(&action, &user, admin).as_str()),
             TASK_CREATE_OR_UPDATE.0,
             &none,
             &none,
@@ -197,8 +229,8 @@ fn delete_task() -> Result<()> {
     unsafe { task_folder()?.DeleteTask(&task_name(), 0) }
 }
 
-fn is_current(xml: &str, exe: &Path) -> bool {
-    xml.contains(&xml_escape(&exe.display().to_string())) && xml.contains(TASK_ARGS)
+fn is_current(xml: &str, exe: &Path, admin: bool) -> bool {
+    xml.contains(&xml_escape(&exe.display().to_string())) && xml.contains(TASK_ARGS) && xml.contains(HIGHEST) == admin
 }
 
 fn xml_escape(s: &str) -> String {
@@ -213,14 +245,15 @@ fn task_action(exe: &Path) -> String {
 /// Naming the user in the trigger is what lets a normal user register a log-on task. Priority 4
 /// is normal (the default is below normal), and without a time limit of zero Windows would stop
 /// Kirie after three days.
-fn task_xml(action: &str, user: &str) -> String {
+fn task_xml(action: &str, user: &str, admin: bool) -> String {
+    let level = if admin { HIGHEST } else { "LeastPrivilege" };
     let user = xml_escape(user);
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Starts Kirie when you sign in. Turn it off in Kirie's settings.</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>{level}</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -241,11 +274,14 @@ mod tests {
     #[test]
     fn task_names_the_user_and_the_executable() {
         let exe = Path::new(r"C:\a&b\kirie.exe");
-        let xml = task_xml(&task_action(exe), r"DOMAIN\user");
+        let xml = task_xml(&task_action(exe), r"DOMAIN\user", false);
         assert!(xml.contains(r#"<Command>"C:\a&amp;b\kirie.exe"</Command>"#));
         assert_eq!(xml.matches(r"<UserId>DOMAIN\user</UserId>").count(), 2);
-        assert!(is_current(&xml, exe));
-        assert!(!is_current(&xml, Path::new(r"D:\kirie.exe")));
+        assert!(is_current(&xml, exe, false));
+        assert!(!is_current(&xml, Path::new(r"D:\kirie.exe"), false));
+        // Changing the permissions registers it again.
+        assert!(!is_current(&xml, exe, true));
+        assert!(is_current(&task_xml(&task_action(exe), "user", true), exe, true));
     }
 
     #[test]

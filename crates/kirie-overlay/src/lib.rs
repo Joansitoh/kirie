@@ -1,5 +1,5 @@
 //! The snipping overlay: a frozen, dimmed copy of every monitor with a floating toolbar to pick
-//! the mode (rectangle, window, full screen, freeform), a delay, or to close.
+//! the mode (rectangle, window, element, full screen, freeform), a delay, or to close.
 //!
 //! [`select`] runs a modal message loop and returns once the user has made a selection.
 //!
@@ -11,18 +11,29 @@
 //! a proportion (1:1, 16:9…) from the toolbar, or with R. The magnifier can follow the mouse
 //! (always, or while Ctrl is held), and C copies the colour under the pointer.
 //!
-//! Recordings are selected in the same four ways. Only the area is picked then, so full screen
+//! Element mode offers the box under the pointer (a field, a panel, a side bar…), and while Ctrl is
+//! held also the small ones (text, buttons, rows). The wheel or the up and down arrows go to the
+//! box around it and back, and dragging draws a rectangle. The boxes
+//! come from accessibility and from the pixels of the frozen screen, both looked for in the
+//! background, so the overlay never waits for them.
+//!
+//! Recordings are selected in the same ways. Only the area is picked then, so full screen
 //! means one monitor, and a freeform area is reported as its outline.
 
 mod glyphs;
 mod strings;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::mem::zeroed;
 use std::ptr::null_mut;
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
-use kirie_capture::{capture, monitors, pointer_over, virtual_screen, visible_windows, window_at, Pointer, WindowInfo};
+use kirie_capture::{
+    boxes, capture, elements, monitors, pointer_over, virtual_screen, visible_windows, window_at, Pointer, WindowInfo,
+};
 use kirie_core::aspect::{self, Aspect};
 use kirie_core::i18n::t;
 use kirie_core::icons::{self, Icon};
@@ -32,7 +43,7 @@ use kirie_core::text::{Align, TextRenderer, NORMAL, SEMIBOLD};
 use kirie_core::theme::Palette;
 use kirie_core::ui::{button_bg, show_menu, MenuItem};
 use kirie_core::win::{
-    create_window, dp, dpf, draw_pixels, force_foreground, x_lparam, y_lparam, WindowProc, WindowSpec,
+    create_window, dp, dpf, draw_pixels, force_foreground, wheel_delta, x_lparam, y_lparam, WindowProc, WindowSpec,
 };
 use kirie_core::{clipboard, Canvas, Color, Image, Rect, SnipMode};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -46,12 +57,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsWindow, KillTimer, LoadCursorW, PostMessageW,
     PostQuitMessage, SetCursor, SetTimer, ShowWindow, TranslateMessage, HCURSOR, HTCLIENT, IDC_ARROW, IDC_CROSS, MSG,
-    SW_HIDE, SW_SHOW, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_HIDE, SW_SHOW, WM_APP, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Brightness kept outside the selection (out of 255).
 const DIM: u32 = 118;
+/// The background search for boxes has news in [`Overlay::found`].
+const WM_FOUND: u32 = WM_APP + 1;
+/// In element mode, how far the mouse goes with the button down before it draws a rectangle.
+const DRAG_START: i32 = 4;
 const TIMER_TOOLTIP: usize = 1;
 const TIMER_COPIED: usize = 2;
 /// How long the magnifier says that the colour was copied.
@@ -134,6 +150,7 @@ fn mode_icon(m: SnipMode) -> Icon {
     match m {
         SnipMode::Rect => Icon::SnipRect,
         SnipMode::Window => Icon::SnipWindow,
+        SnipMode::Element => Icon::SnipElement,
         SnipMode::Full => Icon::SnipFull,
         SnipMode::Freeform => Icon::SnipFreeform,
     }
@@ -144,6 +161,7 @@ pub fn mode_label(m: SnipMode) -> &'static str {
     match m {
         SnipMode::Rect => s.mode_rect,
         SnipMode::Window => s.mode_window,
+        SnipMode::Element => s.mode_element,
         SnipMode::Full => s.mode_full,
         SnipMode::Freeform => s.mode_free,
     }
@@ -163,6 +181,7 @@ fn btn_label(b: Btn) -> &'static str {
     match b {
         Btn::Photo => strings::s().photo,
         Btn::Video => strings::s().video,
+        Btn::Mode(SnipMode::Element) => strings::s().element,
         Btn::Mode(m) => mode_label(m),
         Btn::Aspect => strings::s().aspect,
         Btn::Delay => t().delay,
@@ -268,7 +287,7 @@ fn update_areas(hwnd: HWND) -> Vec<Rect> {
 }
 
 struct Overlay {
-    shot: Image,
+    shot: Arc<Image>,
     /// The pointer to paste onto the final image, when screenshots include it.
     pointer: Option<Pointer>,
     origin: (i32, i32),
@@ -292,8 +311,17 @@ struct Overlay {
     anchor: (i32, i32),
     sel: Rect,
     free: Vec<(f32, f32)>,
-    /// Window or monitor that a click would pick.
+    /// Window, part of one, or monitor that a click would pick.
     hover_win: Option<WindowInfo>,
+    // Element mode.
+    /// Parts of every window by its handle, and under 0 the boxes seen in the pixels.
+    parts: HashMap<isize, Vec<Rect>>,
+    /// Where the search leaves them. `None` until element mode is first used.
+    found: Option<Receiver<(isize, Vec<Rect>)>>,
+    /// Box chosen with the wheel; it stays while the pointer is inside.
+    chosen: Option<Rect>,
+    /// Where the button went down, until it is a click or a drag.
+    pressed: Option<(i32, i32)>,
     // Toolbar.
     tb_mon: Rect,
     tb_rect: Rect,
@@ -319,7 +347,7 @@ struct Overlay {
     loupe: Vec<u32>,
     // Magnifier next to the mouse.
     magnifier: bool,
-    /// Ctrl is held: show the magnifier even when the setting is off.
+    /// Ctrl is held: show the magnifier even when the setting is off, and every box in element mode.
     ctrl: bool,
     /// Where it was painted last.
     loupe_area: Option<Rect>,
@@ -371,7 +399,7 @@ pub fn select(opts: &Options) -> (Outcome, Choices) {
     let mons_client: Vec<Rect> = mons.iter().map(|m| m.rect.offset(-origin.0, -origin.1)).collect();
     let screens = clip_targets(mons.iter().map(|m| to_client(0, m.rect)), client);
     let mut ov = Overlay {
-        shot,
+        shot: Arc::new(shot),
         pointer,
         origin,
         windows,
@@ -389,6 +417,10 @@ pub fn select(opts: &Options) -> (Outcome, Choices) {
         sel: Rect::default(),
         free: Vec::new(),
         hover_win: None,
+        parts: HashMap::new(),
+        found: None,
+        chosen: None,
+        pressed: None,
         tb_mon: mon_rect.offset(-origin.0, -origin.1),
         tb_rect: Rect::default(),
         tb_buf: Vec::new(),
@@ -440,6 +472,9 @@ pub fn select(opts: &Options) -> (Outcome, Choices) {
     }
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
+        if let Some(o) = kirie_core::win::handler::<Overlay>(hwnd) {
+            o.find_parts(hwnd);
+        }
     }
     force_foreground(hwnd);
     unsafe {
@@ -530,6 +565,7 @@ impl Overlay {
         (self.mode, self.aspect) = if on { (c.record_mode, c.record_aspect) } else { (c.mode, c.aspect) };
         self.reset_selection();
         self.point_at_screen();
+        self.find_parts(hwnd);
         self.tip = None;
         self.tb_hover = None;
         self.layout_toolbar();
@@ -549,7 +585,106 @@ impl Overlay {
 
     /// A click picks what is under the pointer: a window, or a monitor to record.
     fn picks(&self) -> bool {
-        self.mode == SnipMode::Window || (self.mode == SnipMode::Full && self.record)
+        matches!(self.mode, SnipMode::Window | SnipMode::Element) || (self.mode == SnipMode::Full && self.record)
+    }
+
+    /// A rectangle is being dragged.
+    fn drawing(&self) -> bool {
+        self.dragging && matches!(self.mode, SnipMode::Rect | SnipMode::Element)
+    }
+
+    /// Element mode: starts looking for boxes, the first time.
+    fn find_parts(&mut self, hwnd: HWND) {
+        if self.mode != SnipMode::Element {
+            return;
+        }
+        self.point_at_part(hwnd);
+        if self.found.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.found = Some(rx);
+        let to = hwnd as isize;
+        // Fails once the overlay is gone, which ends the search.
+        let send = move |window: isize, parts: Vec<Rect>| {
+            let ok = tx.send((window, parts)).is_ok();
+            unsafe { PostMessageW(to as HWND, WM_FOUND, 0, 0) };
+            ok
+        };
+        let (shot, seen) = (self.shot.clone(), send.clone());
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            // Without the thread there are fewer boxes to pick, nothing worse.
+            let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+        };
+        spawn(
+            "kirie-boxes",
+            Box::new(move || {
+                seen(0, boxes::find(&shot));
+            }),
+        );
+        let (windows, at, o) = (self.windows.clone(), self.last_mouse, self.origin);
+        let back = move |r: Rect| r.offset(-o.0, -o.1);
+        let on_screen: Vec<WindowInfo> =
+            windows.iter().map(|w| WindowInfo { hwnd: w.hwnd, rect: w.rect.offset(o.0, o.1) }).collect();
+        spawn(
+            "kirie-elements",
+            Box::new(move || {
+                elements::scan(&on_screen, (at.0 + o.0, at.1 + o.1), |w, parts| {
+                    send(w, parts.into_iter().map(back).collect())
+                })
+            }),
+        );
+    }
+
+    /// Takes in what the search found so far.
+    fn parts_found(&mut self, hwnd: HWND) {
+        self.parts.extend(self.found.iter().flat_map(|f| f.try_iter()));
+        if self.mode == SnipMode::Element && !self.dragging && self.kb_win.is_none() {
+            self.point_at_part(hwnd);
+        }
+    }
+
+    /// The boxes under the mouse from the smallest to the whole window, with its handle. Without
+    /// Ctrl only the main ones that can be seen: accessibility adds plenty that cannot.
+    fn parts_at(&self) -> (isize, Vec<Rect>) {
+        let (x, y) = self.last_mouse;
+        let Some(w) = window_at(&self.windows, x, y) else { return (0, Vec::new()) };
+        let sources: &[isize] = if self.ctrl { &[w.hwnd, 0] } else { &[0] };
+        let known = sources.iter().filter_map(|k| self.parts.get(k)).flatten().copied();
+        let mut parts = elements::nested(w.rect, known, (x, y));
+        if !self.ctrl {
+            parts.retain(|r| *r == w.rect || elements::is_main(r, self.dpi as f32 / 96.0));
+        }
+        (w.hwnd, parts)
+    }
+
+    /// Highlights the box under the mouse: the smallest, or the one chosen with the wheel.
+    fn point_at_part(&mut self, hwnd: HWND) {
+        if self.over_toolbar {
+            return;
+        }
+        let (x, y) = self.last_mouse;
+        self.chosen = self.chosen.filter(|c| c.contains(x, y));
+        let (window, parts) = self.parts_at();
+        let rect = self.chosen.or(parts.first().copied());
+        self.set_target(hwnd, rect.map(|rect| WindowInfo { hwnd: window, rect }));
+    }
+
+    /// Goes to the box around the highlighted one, or back to a smaller one.
+    fn resize_part(&mut self, hwnd: HWND, bigger: bool) {
+        if self.mode != SnipMode::Element || self.dragging || self.over_toolbar {
+            return;
+        }
+        let area = |r: Rect| r.w as i64 * r.h as i64;
+        let now = self.hover_win.map_or(0, |w| area(w.rect));
+        let (_, parts) = self.parts_at();
+        let next =
+            if bigger { parts.iter().find(|r| area(**r) > now) } else { parts.iter().rev().find(|r| area(**r) < now) };
+        if let Some(r) = next {
+            self.chosen = Some(*r);
+            self.kb_win = None;
+            self.point_at_part(hwnd);
+        }
     }
 
     /// What can be picked, topmost first.
@@ -671,7 +806,7 @@ impl Overlay {
     /// Bright (un-dimmed) area for the current state.
     fn highlight(&self) -> Option<Rect> {
         match self.mode {
-            SnipMode::Rect if !self.sel.is_empty() => Some(self.sel),
+            SnipMode::Rect | SnipMode::Element if !self.sel.is_empty() => Some(self.sel),
             _ if self.picks() => self.hover_win.map(|w| w.rect),
             _ => None,
         }
@@ -841,7 +976,8 @@ impl Overlay {
         }
         let rect = self.screen_rect(r);
         if self.record {
-            let aspect = if self.mode == SnipMode::Rect { self.aspect } else { Aspect::Free };
+            let drawn = matches!(self.mode, SnipMode::Rect | SnipMode::Element) && window.is_none();
+            let aspect = if drawn { self.aspect } else { Aspect::Free };
             self.finish(hwnd, Outcome::Record { rect, shape: Vec::new(), aspect, window });
             return;
         }
@@ -892,6 +1028,8 @@ impl Overlay {
         self.sel = Rect::default();
         self.free.clear();
         self.hover_win = None;
+        self.chosen = None;
+        self.pressed = None;
         self.kb = None;
         self.kb_anchor = None;
         self.kb_win = None;
@@ -1043,13 +1181,14 @@ impl Overlay {
         if self.kb.is_some() {
             return None;
         }
-        let wanted = self.mode == SnipMode::Rect && (self.magnifier || self.ctrl) && !self.over_toolbar;
+        let wanted =
+            (self.mode == SnipMode::Rect || self.drawing()) && (self.magnifier || self.ctrl) && !self.over_toolbar;
         if !wanted && self.copied.is_none() {
             return None;
         }
         let p = self.loupe_point();
         let color = self.color_at(p);
-        let line1 = if self.dragging && self.mode == SnipMode::Rect {
+        let line1 = if self.drawing() {
             format!("{} \u{d7} {}", self.sel.w, self.sel.h)
         } else {
             format!("{}, {}", p.0 + self.origin.0, p.1 + self.origin.1)
@@ -1149,6 +1288,7 @@ impl Overlay {
         self.mode = m;
         self.reset_selection();
         self.point_at_screen();
+        self.find_parts(hwnd);
         self.render_toolbar();
         self.sync_loupe();
         self.invalidate_all(hwnd);
@@ -1209,6 +1349,7 @@ impl Overlay {
                     }
                 }
             },
+            (SnipMode::Element, K_UP | K_DOWN) => self.resize_part(hwnd, vk == K_UP),
             (_, K_TAB) if self.picks() => self.cycle_window(hwnd, shift),
             (_, K_RETURN | K_SPACE) if self.picks() => self.finish_pick(hwnd),
             (SnipMode::Full, K_RETURN | K_SPACE) => self.click(hwnd, Btn::Mode(SnipMode::Full)),
@@ -1216,9 +1357,21 @@ impl Overlay {
         }
     }
 
-    /// Shift (square selection) or Ctrl (magnifier) went down or up.
+    /// Notes whether Ctrl is held. Another level of detail starts again from its smallest box.
+    fn read_ctrl(&mut self) {
+        let ctrl = key_down(K_CONTROL);
+        if ctrl != self.ctrl {
+            self.chosen = None;
+        }
+        self.ctrl = ctrl;
+    }
+
+    /// Shift (square selection) or Ctrl (magnifier, small boxes) went down or up.
     fn modifier_changed(&mut self, hwnd: HWND) {
-        self.ctrl = key_down(K_CONTROL);
+        self.read_ctrl();
+        if self.mode == SnipMode::Element && !self.dragging && self.pressed.is_none() && self.kb_win.is_none() {
+            self.point_at_part(hwnd);
+        }
         self.drag_to(hwnd);
         self.update_loupe(hwnd);
     }
@@ -1226,7 +1379,7 @@ impl Overlay {
     /// Stretches the rectangle being dragged to the mouse, in its proportion if it is locked to
     /// one; with Shift it stays square.
     fn drag_to(&mut self, hwnd: HWND) {
-        if self.mode != SnipMode::Rect || !self.dragging {
+        if !self.drawing() {
             return;
         }
         let c = self.client();
@@ -1259,7 +1412,7 @@ impl Overlay {
             Btn::Mode(SnipMode::Full) => {
                 let r = self.client();
                 self.mode = SnipMode::Full;
-                let mut image = self.shot.clone();
+                let mut image = Image::clone(&self.shot);
                 let rect = self.screen_rect(r);
                 self.paste_pointer(&mut image, rect);
                 self.finish(hwnd, Outcome::Captured { image, mode: SnipMode::Full, rect });
@@ -1326,7 +1479,7 @@ impl Overlay {
         let prev = self.last_mouse;
         let moved = (x, y) != prev;
         self.last_mouse = (x, y);
-        self.ctrl = key_down(K_CONTROL);
+        self.read_ctrl();
         if moved {
             self.clear_kb(hwnd);
         } else if self.kb.is_some() || self.kb_win.is_some() {
@@ -1336,8 +1489,17 @@ impl Overlay {
         let hb = self.hit_toolbar(x, y);
         self.set_hover(hwnd, hb);
         let bw = self.border_width() + 2;
+        if let Some(from) = self.pressed.filter(|p| (x - p.0).abs().max((y - p.1).abs()) >= DRAG_START) {
+            // Not a click on the box after all: a rectangle.
+            self.pressed = None;
+            self.set_target(hwnd, None);
+            self.chosen = None;
+            self.dragging = true;
+            self.anchor = from;
+            self.invalidate(hwnd, self.tb_rect);
+        }
         match self.mode {
-            SnipMode::Rect if self.dragging => {
+            _ if self.drawing() => {
                 if key_down(K_SPACE) {
                     // Space moves the whole selection: the first corner follows the mouse too.
                     let c = self.client();
@@ -1354,6 +1516,11 @@ impl Overlay {
                         let r = Rect::from_points(last.0 as i32, last.1 as i32, p.0 as i32, p.1 as i32).inflate(bw + 2);
                         self.invalidate(hwnd, r);
                     }
+                }
+            }
+            SnipMode::Element => {
+                if self.pressed.is_none() {
+                    self.point_at_part(hwnd);
                 }
             }
             _ if self.picks() && !self.over_toolbar => {
@@ -1392,6 +1559,7 @@ impl Overlay {
                 self.free.push((x as f32 + 0.5, y as f32 + 0.5));
                 self.invalidate(hwnd, self.tb_rect);
             }
+            SnipMode::Element => self.pressed = Some((x, y)),
             _ => {}
         }
     }
@@ -1406,8 +1574,9 @@ impl Overlay {
             }
             return;
         }
+        self.pressed = None;
         match self.mode {
-            SnipMode::Rect if self.dragging => {
+            _ if self.drawing() => {
                 self.dragging = false;
                 if self.sel.w >= 2 && self.sel.h >= 2 {
                     let s = self.sel;
@@ -1471,6 +1640,14 @@ impl WindowProc for Overlay {
                     self.sync_loupe();
                     self.invalidate_all(hwnd);
                 }
+                Some(0)
+            }
+            WM_MOUSEWHEEL => {
+                self.resize_part(hwnd, wheel_delta(wp) > 0);
+                Some(0)
+            }
+            WM_FOUND => {
+                self.parts_found(hwnd);
                 Some(0)
             }
             // Holding C or R works once (bit 30: the key was already down).

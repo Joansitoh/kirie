@@ -17,6 +17,8 @@ pub struct Strings {
     pub video: &'static str,
     /// Button that locks the proportion of the rectangle, with its key.
     pub aspect: &'static str,
+    /// Tooltip of the element mode: it also says how to reach a bigger or smaller box.
+    pub element: &'static str,
 }
 
 static ES: Strings = Strings {
@@ -27,6 +29,7 @@ static ES: Strings = Strings {
     photo: "Recorte",
     video: "Grabación de pantalla",
     aspect: "Proporción del rectángulo (R)",
+    element: "Elemento · Ctrl: más detalle · Rueda: más grande o más pequeño · Arrastrar: rectángulo",
 };
 
 static EN: Strings = Strings {
@@ -37,6 +40,7 @@ static EN: Strings = Strings {
     photo: "Snip",
     video: "Screen recording",
     aspect: "Rectangle proportion (R)",
+    element: "Element · Ctrl: more detail · Wheel: bigger or smaller · Drag: rectangle",
 };
 
 pub fn s() -> &'static Strings {

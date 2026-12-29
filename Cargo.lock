@@ -185,6 +185,7 @@ name = "kirie-capture"
 version = "0.4.0"
 dependencies = [
  "kirie-core",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

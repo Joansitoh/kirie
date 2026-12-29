@@ -144,6 +144,11 @@ pub fn last_window() -> Option<HWND> {
     }
 }
 
+/// An editor window holds changes that closing it now would lose.
+pub fn has_unsaved() -> bool {
+    EDITORS.with(|e| e.borrow().clone()).into_iter().any(window::has_unsaved)
+}
+
 /// Shows the settings page in the most recent editor window, or in a new empty one.
 pub fn open_settings() {
     let h = match last_window() {

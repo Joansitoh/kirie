@@ -10,6 +10,7 @@ use crate::raster::{Canvas, Color, Mask, Rect};
 pub enum Icon {
     SnipRect,
     SnipWindow,
+    SnipElement,
     SnipFull,
     SnipFreeform,
     Clock,
@@ -103,6 +104,12 @@ fn shape(icon: Icon, p: &mut Pen) {
         Icon::SnipWindow => {
             p.rr(1.5, 2.5, 13.0, 11.0, 1.8);
             p.l(1.5, 5.5, 14.5, 5.5);
+        }
+        Icon::SnipElement => {
+            // Window split into a side bar and two panels.
+            p.rr(1.5, 2.5, 13.0, 11.0, 1.8);
+            p.l(6.0, 2.5, 6.0, 13.5);
+            p.l(6.0, 8.0, 14.5, 8.0);
         }
         Icon::SnipFull => {
             p.poly(&[(1.5, 5.0), (1.5, 2.5), (4.5, 2.5)], false);

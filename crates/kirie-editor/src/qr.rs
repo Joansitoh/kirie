@@ -3,12 +3,10 @@
 //! Runs on the text capture's worker thread before OCR: when a code is found its content goes
 //! to the clipboard instead of the recognized text.
 
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
-use kirie_core::win::wide;
+use kirie_core::win::shell_default;
 use kirie_core::Image;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Snips up to this size (longest side) are also scanned at 2× when nothing is found at 1×:
 /// small on-screen codes can have modules only one or two pixels wide.
@@ -98,10 +96,7 @@ pub fn open_url(url: &str) -> bool {
     if !is_web_url(url) {
         return false;
     }
-    let (op, target) = (wide("open"), wide(url));
-    let r = unsafe { ShellExecuteW(null_mut(), op.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) };
-    // ShellExecute reports success with a value above 32.
-    r as usize > 32
+    shell_default(null_mut(), url)
 }
 
 #[cfg(test)]
